@@ -73,3 +73,35 @@ I use three AI tools in this project: Claude in a chat, Claude Code for pull req
 - Pull request review. Claude Code reviews every pull request automatically. The review is advisory: I read it and write any fix by hand.
 
 How I check the results: every change goes through the lint, the type check, the unit tests and the production build in the CI workflow, and I check the behaviour by hand in the browser and in the database. That is how a wrong suggestion was caught: an optional logging setting for Prisma made Next.js report an error while it prerendered the page, so I removed it.
+
+# Process notes: Checkpoint 2
+
+## Before coding
+
+### 1. The callback can already show an email. What needs to happen so the app knows who is visiting when the next request arrives?
+
+Once the callback checks pass, the app finds or creates the user in the `users` table by their Cognito `sub`, creates a session row linked to that user with an `expires_at`, and sets a cookie. The cookie holds only a random, opaque session identifier: never the `sub`, the email or a Cognito token. It is `HttpOnly`, `SameSite`, and `Secure` over HTTPS, and the database keeps only a hash of the identifier.
+
+On each subsequent request, the browser sends the cookie back. The server hashes the identifier, looks up the session row, checks `expires_at`, and loads the user the row points to. If any step fails, the visitor is treated as signed out.
+
+### 2. Why link applications to Cognito's stable `sub` claim for this pool? What happens if someone changes their email?
+
+The `sub` claim is unique within this user pool and its value never changes, and according to the Cognito documentation it is the most reliable way to identify a user ([Understanding the ID token](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-id-token.html)). It is only unique inside one pool: a new pool would give the same person a new `sub`.
+
+If someone changes their email address, their `sub` stays the same, so their applications stay linked to them. By contrast, linking applications by email could cause a user to lose access to their records, and another account could later claim the old address and gain access to them.
+
+### 3. With two users signed in, what will the server check before changing the stage of an application? Where in the code should that decision happen?
+
+The server checks that the request has a valid session and that the application belongs to the signed-in user. There are no roles in this checkpoint, so being authorised means being the owner.
+
+The check follows the order of the request. First, `changeApplicationStage` checks the session itself, because Server Actions are public endpoints, and it takes the user from the session, never from the form. The form only sends the application id and the stage, and the visitor can change both. Then the action passes the user's id to `setApplicationStage`, in the data-access layer, which puts both the application id and the owner in the `where` of the same `updateMany`. There is no separate read before the write, so nothing can change between the check and the update.
+
+If the application belongs to the other user, the update changes no rows, exactly as for a missing application. The user gets the same "not found" message in both cases, and cannot tell whether someone else's record exists.
+
+### 4. What should happen to the existing Checkpoint 1 rows when ownership is added, and how will I verify it?
+
+Checkpoint 1 never recorded an owner, so there is no original owner to find for the existing rows. They are fictional and exist only in my local database, so a quick, straightforward approach is to reset the local database with `npx prisma migrate reset` before applying the ownership migration, which adds the owner column as required. The migration itself deletes nothing: on a database that still has rows, it fails instead of removing data.
+
+To verify it, I follow the README from a clean clone and check in pgAdmin that the `applications` table starts empty, with the owner column required and a foreign key to `users`, and that `npx prisma migrate status` reports no pending migration. Then I sign in as accounts A and B, create one application with each, and check in pgAdmin that every row has an owner and that it is the right account.
+
+In production, I would keep the rows. Because no owner was ever recorded, an account has to be chosen explicitly, in three steps: a first migration adds the owner column as optional, a script assigns every existing row to the chosen account, and a second migration makes the column required. The chosen account must have signed in once before the script runs, so that its `users` row exists.
