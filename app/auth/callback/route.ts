@@ -2,7 +2,13 @@ import { connection, NextResponse, type NextRequest } from "next/server";
 import * as client from "openid-client";
 import { logger } from "@/app/lib/logger";
 import { LOGIN_COOKIE, parseLoginAttempt } from "@/app/lib/login-attempt";
-import { getCallbackUrl, getOidcConfig } from "@/app/lib/oidc";
+import { getAppUrl, getCallbackUrl, getOidcConfig } from "@/app/lib/oidc";
+import prisma from "@/app/lib/prisma";
+import {
+  createSession,
+  SESSION_COOKIE,
+  sessionCookieOptions,
+} from "@/app/lib/session";
 
 function withoutLoginCookie(response: NextResponse): NextResponse {
   response.cookies.set(LOGIN_COOKIE, "", { path: "/auth", maxAge: 0 });
@@ -34,11 +40,30 @@ export async function GET(request: NextRequest) {
     });
 
     const claims = tokens.claims();
-    if (!claims || typeof claims.email !== "string") {
+    if (
+      !claims ||
+      typeof claims.email !== "string" ||
+      typeof claims.sub !== "string"
+    ) {
       return signInFailed();
     }
 
-    return withoutLoginCookie(new NextResponse(`Signed in as ${claims.email}`));
+    const user = await prisma.user.upsert({
+      where: { cognitoSub: claims.sub },
+      update: { email: claims.email },
+      create: { cognitoSub: claims.sub, email: claims.email },
+    });
+
+    const { identifier, expiresAt } = await createSession(user.id);
+
+    const response = NextResponse.redirect(new URL("/", getAppUrl()));
+    response.cookies.set(
+      SESSION_COOKIE,
+      identifier,
+      sessionCookieOptions(expiresAt),
+    );
+
+    return withoutLoginCookie(response);
   } catch (error) {
     logger.error("auth.callback.failed", { error });
     return signInFailed();

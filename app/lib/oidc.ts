@@ -29,6 +29,10 @@ export function getOidcConfig(): Promise<client.Configuration> {
   return cachedConfig;
 }
 
+export function getAppUrl(): string {
+  return requireEnv("APP_URL");
+}
+
 export function getCallbackUrl(): string {
-  return `${requireEnv("APP_URL")}/auth/callback`;
+  return `${getAppUrl()}/auth/callback`;
 }
