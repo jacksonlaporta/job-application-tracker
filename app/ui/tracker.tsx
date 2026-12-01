@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { ApplicationList } from "./application-list";
 import ApplicationForm from "./application-form";
 import { readSession } from "../lib/session";
+import { signOut } from "../lib/auth-actions";
 
 export default async function Tracker() {
     const session = await readSession();
@@ -18,6 +19,10 @@ export default async function Tracker() {
     return (
         <>
             <p className="text-sm">Signed in as {session.email}</p>
+
+            <form action={signOut}>
+                <button type="submit" className="underline">Sign out</button>
+            </form>
 
             <ApplicationForm />
 
