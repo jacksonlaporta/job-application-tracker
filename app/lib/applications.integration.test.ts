@@ -32,8 +32,8 @@ test("a user can change the stage of their own application", async () => {
 });
 
 test("a user cannot change the stage of another user's application", async () => {
-  const otherUser = await createUser("sub-owner");
-  const owner = await createUser("sub-other-user");
+  const otherUser = await createUser("sub-other-user");
+  const owner = await createUser("sub-owner");
   const ownersApplication = await prisma.application.create({
     data: {
       title: "Product Manager",
