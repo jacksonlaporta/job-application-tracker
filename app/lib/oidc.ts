@@ -14,9 +14,9 @@ let cachedConfig: Promise<client.Configuration> | undefined;
 export function getOidcConfig(): Promise<client.Configuration> {
   cachedConfig ??= client
     .discovery(
-      new URL(requireEnv("COGNITO_ISSUER")),
-      requireEnv("COGNITO_CLIENT_ID"),
-      requireEnv("COGNITO_CLIENT_SECRET"),
+      new URL(getCognitoIssuer()),
+      getCognitoClientId(),
+      getCognitoClientSecret(),
     )
     .then((config) => {
       client.enableNonRepudiationChecks(config);
@@ -27,6 +27,22 @@ export function getOidcConfig(): Promise<client.Configuration> {
       throw error;
     });
   return cachedConfig;
+}
+
+function getCognitoIssuer(): string {
+  return requireEnv("COGNITO_ISSUER");
+}
+
+function getCognitoClientSecret(): string {
+  return requireEnv("COGNITO_CLIENT_SECRET");
+}
+
+export function getCognitoDomain(): string {
+  return requireEnv("COGNITO_DOMAIN");
+}
+
+export function getCognitoClientId(): string {
+  return requireEnv("COGNITO_CLIENT_ID");
 }
 
 export function getAppUrl(): string {
