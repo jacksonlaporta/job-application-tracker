@@ -1,8 +1,8 @@
 import ApplicationStageForm from "./stage-form";
 import { listApplications } from "@/app/lib/applications";
 
-export async function ApplicationList() {
-    const applications = await listApplications();
+export async function ApplicationList({ userId }: { userId: number }) {
+    const applications = await listApplications(userId);
 
     if (applications.length === 0) {
         return (
