@@ -2,7 +2,7 @@
 
 Track job applications in one place: which roles are saved, applied for, at interview or closed.
 
-> Status: updated on 17 November 2026. Checkpoint 1 is built: applications can be created, listed with the newest first, and moved between the four stages. Checkpoint 2 has started: the sign-in route and its callback exist, and there are no sessions yet, so the page is still open to everyone.
+> Status: updated on 1 December 2026. Checkpoints 1 and 2 are built. Each user signs in with Amazon Cognito, and sees and changes only their own applications.
 
 ## Tech stack
 
@@ -10,8 +10,8 @@ Track job applications in one place: which roles are saved, applied for, at inte
 - Tailwind CSS
 - PostgreSQL 18, run locally with Docker Compose
 - Prisma ORM 7 for data access and migrations
-- Jest for unit tests
-- Amazon Cognito for sign-in, with the user pool defined with AWS CDK in `infra/` (in progress)
+- Jest for unit tests, and for integration tests against a PostgreSQL test database
+- Amazon Cognito for sign-in, with the user pool defined with AWS CDK in `infra/`
 - Playwright for an end-to-end test of the main flow (planned)
 
 ## Roadmap
@@ -21,7 +21,7 @@ The project is built in checkpoints. The later ones are an outline and may chang
 | Checkpoint | Scope                                                                                                                                | Status                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
 | 1          | Local application with Next.js and PostgreSQL: create applications, list them and change their stage                                 | Built, review on 17 November 2026    |
-| 2          | Accounts and permissions with Amazon Cognito: sign-in, sessions, and each user limited to their own applications                     | In progress                          |
+| 2          | Accounts and permissions with Amazon Cognito: sign-in, sessions, and each user limited to their own applications                     | Built, review on 1 December 2026     |
 | 3          | Deployment and troubleshooting on AWS: Docker, AWS CDK, Amazon ECS, health checks, CloudWatch logs and rolling back a failed release | Planned                              |
 | 4          | Importing applications from a CSV file in the background with Amazon SQS, with retries that create no duplicates                     | Planned, if it fits the target roles |
 
@@ -30,6 +30,7 @@ The project is built in checkpoints. The later ones are an outline and may chang
 - Node.js 24. The exact version is in `.nvmrc`
 - npm
 - Docker, to run PostgreSQL
+- An AWS account and the AWS CLI version 2, to deploy the Cognito user pool
 
 ## Getting started from a fresh clone
 
@@ -57,46 +58,118 @@ The project is built in checkpoints. The later ones are an outline and may chang
    npx prisma migrate deploy
    ```
 
-   This creates the table, the stage enum and the check constraints in the empty database. The Prisma client is not committed: `npm ci` generates it through the `postinstall` script.
+   This creates the `applications`, `users` and `sessions` tables, the stage enum and the check constraints in the empty database. The Prisma client is not committed: `npm ci` generates it through the `postinstall` script.
 
-5. Start the app:
+5. Deploy the Cognito user pool and fill in the `COGNITO_` variables in `.env`, as described in [Setting up Cognito](#setting-up-cognito).
+
+6. Start the app:
 
    ```bash
    npm run dev
    ```
 
-6. Open http://localhost:3000. With an empty database, the page shows "No applications yet. Add the first one with the form above."
+7. Open http://localhost:3000. Signed out, the page shows "You need to sign in to see the applications." with a link to sign in.
+
+### A local database from Checkpoint 1
+
+Checkpoint 2 gives every application a required owner. A database that still holds applications from Checkpoint 1 cannot take that migration: those rows have no owner, so `npx prisma migrate deploy` fails and leaves them as they are. It never deletes them.
+
+Those rows were fictional test data, so the treatment is to start clean. Reset the local database, which deletes every table and applies all the migrations again:
+
+```bash
+npx prisma migrate reset
+```
+
+This also deletes any accounts and sessions created while testing, so sign in again afterwards. `npx prisma migrate status` then reports that the database schema is up to date.
+
+For a database with real data, the treatment would be different: add the owner as optional, assign the existing rows to an explicitly chosen account with a script, then make the owner required in a second migration.
+
+### Setting up Cognito
+
+The user pool is a separate AWS CDK app in `infra/`, with its own dependencies. It creates:
+
+- a user pool where people sign up with an email address, confirmed with a code sent by email;
+- an app client with a client secret, using the authorisation code flow;
+- a domain for the sign-in pages that Cognito hosts, called managed login.
+
+1. Sign in to the AWS CLI with a profile that can deploy CloudFormation stacks.
+
+2. Deploy the stack. `cdk bootstrap` is needed once for each account and Region:
+
+   ```bash
+   cd infra
+   npm ci
+   npx cdk bootstrap --profile <profile>
+   npx cdk deploy --profile <profile>
+   ```
+
+   The managed login domain prefix, `job-tracker-app`, is set in `infra/bin/infra.ts`. Every AWS account in a Region shares the same set of prefixes, so if the deploy reports that the domain already exists, choose another prefix and deploy again.
+
+3. The deploy prints four outputs. Copy three of them into `.env`:
+
+   | Output            | Variable            |
+   | ----------------- | ------------------- |
+   | `Issuer`          | `COGNITO_ISSUER`    |
+   | `ManagedLoginUrl` | `COGNITO_DOMAIN`    |
+   | `ClientId`        | `COGNITO_CLIENT_ID` |
+   | `UserPoolId`      | Used in step 4 only |
+
+4. The client secret is not a stack output. Read it with the AWS CLI and paste it into `.env` as `COGNITO_CLIENT_SECRET`. Do not commit it or paste it anywhere else:
+
+   ```bash
+   aws cognito-idp describe-user-pool-client --user-pool-id <UserPoolId> --client-id <ClientId> --query UserPoolClient.ClientSecret --output text --profile <profile>
+   ```
+
+The stack registers these addresses with the app client, built from `appUrl` in `infra/bin/infra.ts`:
+
+| Address                               | Purpose                                                    |
+| ------------------------------------- | ---------------------------------------------------------- |
+| `http://localhost:3000/auth/callback` | Callback URL: where Cognito sends the browser after sign-in |
+| `http://localhost:3000/`              | Sign-out URL: where Cognito sends the browser after sign-out |
+
+Cognito accepts only an exact match, so `APP_URL` must be `http://localhost:3000`, with no slash at the end. Cognito allows `http` only for `localhost`. To run the app at another address, change `appUrl` and deploy again.
 
 ### Environment variables
 
-| Variable            | Purpose                                                           |
-| ------------------- | ----------------------------------------------------------------- |
-| `POSTGRES_USER`     | Database user, created when the data volume is first initialised  |
-| `POSTGRES_PASSWORD` | Password for that user                                            |
-| `POSTGRES_DB`       | Database created on first start                                   |
-| `POSTGRES_PORT`     | Port on your machine that maps to PostgreSQL. Defaults to 5432    |
-| `DATABASE_URL`      | Connection string used by the app. It must match the values above |
+| Variable                | Purpose                                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `POSTGRES_USER`         | Database user, created when the data volume is first initialised                                                      |
+| `POSTGRES_PASSWORD`     | Password for that user                                                                                                |
+| `POSTGRES_DB`           | Database created on first start                                                                                       |
+| `POSTGRES_PORT`         | Port on your machine that maps to PostgreSQL. Defaults to 5432                                                        |
+| `DATABASE_URL`          | Connection string used by the app. It must match the values above                                                     |
+| `TEST_DATABASE_URL`     | Connection string for the integration tests: the `tracker_test` database on the same server. It must differ from `DATABASE_URL` |
+| `APP_URL`               | The address the app runs at, `http://localhost:3000`. The callback and sign-out addresses are built from it            |
+| `COGNITO_ISSUER`        | The user pool's issuer URL, from the `Issuer` output                                                                  |
+| `COGNITO_DOMAIN`        | The managed login domain, from the `ManagedLoginUrl` output                                                           |
+| `COGNITO_CLIENT_ID`     | The app client's ID, from the `ClientId` output                                                                       |
+| `COGNITO_CLIENT_SECRET` | The app client's secret. Read with the AWS CLI, never committed                                                       |
 
-If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to a free port such as 5433 and use the same port in `DATABASE_URL`.
+If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to a free port such as 5433 and use the same port in `DATABASE_URL` and `TEST_DATABASE_URL`.
 
 The user, password and database name are applied only when the data volume is first created. To change them later, reset the database.
 
-The variables that start with `COGNITO_`, and `APP_URL`, belong to Checkpoint 2. They can stay empty: the page that lists and creates applications does not use them. Only the routes under `/auth` need them, and those routes also need the user pool from `infra/` deployed to an AWS account. The steps for that will be written when sign-in is complete.
+Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the prompt to sign in.
 
 ### Database commands
 
-| Purpose                    | Command                  |
-| -------------------------- | ------------------------ |
-| Start the database         | `docker compose up -d`   |
-| Check that it is running   | `docker compose ps`      |
-| Stop it and keep the data  | `docker compose down`    |
-| Reset to an empty database | `docker compose down -v` |
+| Purpose                                    | Command                                                         |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| Start the database                         | `docker compose up -d`                                          |
+| Check that it is running                   | `docker compose ps`                                             |
+| Create the integration test database, once | `docker compose exec db sh -c 'createdb -U "$POSTGRES_USER" tracker_test'` |
+| Stop it and keep the data                  | `docker compose down`                                           |
+| Reset to an empty database                 | `docker compose down -v`                                        |
+
+`docker compose down -v` also removes the test database. Create it again before running the integration tests.
 
 ### Prisma commands
 
 | Purpose                                                      | Command                                              |
 | ------------------------------------------------------------ | ---------------------------------------------------- |
 | Apply the committed migrations                               | `npx prisma migrate deploy`                          |
+| Check which migrations are applied                           | `npx prisma migrate status`                          |
+| Delete every table and apply the migrations again            | `npx prisma migrate reset`                           |
 | Generate the client again after changing the schema          | `npx prisma generate`                                |
 | Create a migration after changing the schema                 | `npx prisma migrate dev --name <name>`               |
 | Write a migration without applying it, to edit its SQL first | `npx prisma migrate dev --create-only --name <name>` |
@@ -107,50 +180,76 @@ Names: the Prisma schema uses singular models and camelCase fields, such as `App
 
 ## Verification commands
 
-| Purpose                               | Command                 |
-| ------------------------------------- | ----------------------- |
-| Lint                                  | `npm run lint`          |
-| Production build                      | `npm run build`         |
-| Type check                            | `npm run typecheck`     |
-| Unit tests                            | `npm test`              |
-| Unit tests, run again on every change | `npm run test:watch`    |
-| Unit tests with a coverage report     | `npm run test:coverage` |
-| End-to-end test                       | Not set up yet          |
+| Purpose                               | Command                    |
+| ------------------------------------- | -------------------------- |
+| Lint                                  | `npm run lint`             |
+| Production build                      | `npm run build`            |
+| Type check                            | `npm run typecheck`        |
+| Unit tests                            | `npm test`                 |
+| Unit tests, run again on every change | `npm run test:watch`       |
+| Unit tests with a coverage report     | `npm run test:coverage`    |
+| Integration tests                     | `npm run test:integration` |
+| End-to-end test                       | Not set up yet             |
 
 The coverage run prints a table and writes the full report to `coverage/`. To read it, open `coverage/lcov-report/index.html` in a browser.
+
+The integration tests run against the `tracker_test` database, so it must be running and created first (see [Database commands](#database-commands)). Before the tests start, they:
+
+- refuse to run when `TEST_DATABASE_URL` is missing, or when it is the same as `DATABASE_URL`, because the tests delete data;
+- apply the migrations to the test database with `npx prisma migrate deploy`.
+
+Each test empties the tables before it runs. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
+
+## Two-account demo
+
+Two browser profiles keep two separate sets of cookies, so two accounts can be signed in at once. A private window works as the second profile.
+
+1. In the first profile, open http://localhost:3000 and choose "Sign in". On the Cognito page, choose "Sign up", register account A with an email address you can read, and enter the code sent to it. The tracker shows "Signed in as" with account A's email.
+2. In the second profile, do the same for account B, with a different email address.
+3. Account A creates an application. Account B creates a different one.
+4. Refresh both profiles. Each list shows only that account's application.
+5. Each account changes the stage of its own application and refreshes. The new stage is kept.
+6. In pgAdmin, the `users` table has two rows, and the `user_id` of each application matches the account that created it.
+7. In the first profile, choose "Sign out". The page shows the prompt to sign in, and a refresh keeps it signed out. Choosing "Sign in" again shows the Cognito sign-in page, because signing out also ended the Cognito session.
 
 ## Development workflow
 
 - `main` is protected: every change goes through a pull request.
-- The CI workflow must pass before merging. It runs the lint, the production build, the type check and the unit tests.
+- The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration tests against a PostgreSQL database that the workflow starts.
 - Each pull request is reviewed automatically by Claude Code, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
 - Pull requests are squash merged, and their branches are deleted automatically.
 
 ## How it works
 
-- Reading: the home page is a Server Component. The list component reads the applications from PostgreSQL through Prisma, on the server and on every request, newest first. It sits inside a `<Suspense>` boundary, so the rest of the page is prerendered and the list is streamed in.
-- Creating: the form is a Client Component that calls a Server Action. The action validates the input on the server, saves the application with the stage Saved, and asks Next.js to render the page again, so the list shows it. When the input is wrong, the action returns one message for each field and the values that were typed, and nothing is saved.
-- Changing the stage: each application has a small form with the four stages. Its Server Action checks the stage and the id, then updates the record. When no record has that id any more, it says that the application could not be found.
+- Reading: the home page is a Server Component. It reads the session on the server. Signed out, it shows only the prompt to sign in. Signed in, the list component reads the signed-in user's applications from PostgreSQL through Prisma, on every request, newest first. The list sits inside a `<Suspense>` boundary, so the rest of the page is shown first and the list is streamed in.
+- Creating: the form is a Client Component that calls a Server Action. The action checks the session, validates the input on the server, saves the application with the stage Saved and the signed-in user as its owner, and asks Next.js to render the page again, so the list shows it. When the input is wrong, the action returns one message for each field and the values that were typed, and nothing is saved.
+- Changing the stage: each application has a small form with the four stages. Its Server Action checks the session, the stage and the id, then updates the record in one database operation that matches both the id and the owner. When no record matches, the page says that the application could not be found. Another user's application and a missing one give the same answer, so the answer never reveals that a record exists.
+- Protecting the actions: a Server Action can be called directly, not only from the page, so both actions check the session themselves. Without a valid session, they change nothing and say "Your session has ended. Please sign in again."
 - Validation: `app/lib/validation.ts` checks a new application. Company and job title are required and trimmed, and the URL is optional and must use http or https. `app/lib/stage-input.ts` checks a change of stage: the stage is one of the four, and the id is a whole number from 1 to the largest PostgreSQL integer. The database also rejects a blank company or job title, with check constraints, and its stage column accepts only the four values.
+- Sign-in: `/auth/sign-in` sends the browser to Cognito managed login, with a new `state` value and a new PKCE verifier kept in a short-lived `HttpOnly` cookie. `/auth/callback` checks the `state`, exchanges the code for tokens on the server, and checks the ID token. It then creates or updates the local user, found by the Cognito `sub` claim, and starts a session. When any step fails, it shows "Sign-in failed. Please try again." and starts no session.
+- Sessions: the session cookie holds a random identifier of 32 bytes. The database stores only its SHA-256 hash, so a copy of the `sessions` table cannot be used to sign in. The cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. A session lasts seven days from sign-in, checked on the server. An expired session is deleted when it is next read.
+- Sign-out: the "Sign out" button calls a Server Action. It deletes the session row and the cookie, then sends the browser to Cognito's logout endpoint, which ends the Cognito session and returns to the tracker.
+- Ownership: every application has a required owner, a row in the `users` table. Deleting a user deletes their sessions and applications.
 - Failures: when the database fails during a write, the page shows a plain message and keeps what was typed. The technical details go to the server log.
 - Logs: errors are written as one JSON line each, by `app/lib/logger.ts`. `instrumentation.ts` logs the server errors that the code does not handle.
-- Sign-in, in progress: `/auth/sign-in` sends the browser to the sign-in pages that Amazon Cognito hosts, with a new `state` value and a new PKCE verifier kept in an `HttpOnly` cookie. `/auth/callback` checks the `state`, exchanges the code for tokens on the server, and checks the ID token. No session is created yet.
 
 ## Project structure
 
-| Folder                  | Purpose                                                                                 |
-| ----------------------- | --------------------------------------------------------------------------------------- |
-| `app/`                  | The routes: pages and layouts, plus the folders below                                   |
-| `app/lib/`              | Code that is not a component: the Prisma client, data access, validation and the logger |
-| `app/ui/`               | React components                                                                        |
-| `app/auth/`             | The sign-in route and its callback (Checkpoint 2, in progress)                          |
-| `app/generated/prisma/` | The Prisma client, generated by `npm ci`. Not committed                                 |
-| `prisma/`               | The database schema and the migrations                                                  |
-| `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool                |
-| `instrumentation.ts`    | Logs the server errors that the code does not handle                                    |
-| `docs/`                 | Project documents                                                                       |
-| `.github/workflows/`    | The CI workflow and the automatic review                                                |
+| Folder or file          | Purpose                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `app/`                  | The routes: pages and layouts, plus the folders below                                                           |
+| `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation and the logger |
+| `app/ui/`               | React components                                                                                                |
+| `app/auth/`             | The sign-in route and its callback                                                                              |
+| `app/generated/prisma/` | The Prisma client, generated by `npm ci`. Not committed                                                         |
+| `prisma/`               | The database schema and the migrations                                                                          |
+| `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool                                        |
+| `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
+| `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
+| `docs/`                 | Project documents                                                                                               |
+| `.github/workflows/`    | The CI workflow and the automatic review                                                                        |
 
 ## Documentation
 
 - `docs/PROCESS.md`: answers, manual test results and decisions for the checkpoint review
+- `docs/TESTING.md`: the test plan
