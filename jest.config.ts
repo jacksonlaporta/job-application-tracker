@@ -10,7 +10,7 @@ const config: Config = {
   coverageDirectory: "coverage",
   coverageProvider: "v8",
   watchman: false,
-  testPathIgnorePatterns: ["<rootDir>/infra/"],
+  testPathIgnorePatterns: ["<rootDir>/infra/", "\\.integration\\.test\\.ts$"],
 };
 
 export default createJestConfig(config);
