@@ -38,24 +38,24 @@ export async function createApplication(
     company: textOf(raw.company),
     url: textOf(raw.url),
   };
-  const session = await readSession();
-
-  if (!session) {
-    return {
-      errors: {},
-      message: "Your session has ended. Please sign in again.",
-      values,
-    };
-  }
-
-  const result = validateApplicationInput(raw);
-
-  if (!result.ok) {
-    return { errors: result.errors, message: null, values };
-  }
-
   try {
-    await saveApplication(result.data);
+    const session = await readSession();
+
+    if (!session) {
+      return {
+        errors: {},
+        message: "Your session has ended. Please sign in again.",
+        values,
+      };
+    }
+
+    const result = validateApplicationInput(raw);
+
+    if (!result.ok) {
+      return { errors: result.errors, message: null, values };
+    }
+
+    await saveApplication(result.data, session.id);
   } catch (error) {
     logger.error("application.create.failed", { error });
     return {
@@ -78,13 +78,8 @@ export async function changeApplicationStage(
   previousState: StageFormState,
   formData: FormData,
 ): Promise<StageFormState> {
-  const session = await readSession();
+  let found: boolean;
 
-  if (!session) {
-    return {
-      message: "Your session has ended. Please sign in again.",
-    };
-  }
   const result = validateStageChange({
     id: formData.get("id"),
     stage: formData.get("stage"),
@@ -95,10 +90,17 @@ export async function changeApplicationStage(
   }
 
   const { id, stage } = result.data;
-  let found: boolean;
 
   try {
-    found = await setApplicationStage(id, stage);
+    const session = await readSession();
+
+    if (!session) {
+      return {
+        message: "Your session has ended. Please sign in again.",
+      };
+    }
+
+    found = await setApplicationStage(id, stage, session.id);
   } catch (error) {
     logger.error("application.stage.failed", { error, applicationId: id });
     return { message: "The stage could not be saved. Please try again." };
