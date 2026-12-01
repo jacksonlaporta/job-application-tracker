@@ -8,6 +8,7 @@ import {
 import { saveApplication, setApplicationStage } from "./applications";
 import { validateStageChange } from "./stage-input";
 import { logger } from "./logger";
+import { readSession } from "./session";
 
 export type ApplicationFormState = {
   errors: ApplicationInputErrors;
@@ -37,6 +38,16 @@ export async function createApplication(
     company: textOf(raw.company),
     url: textOf(raw.url),
   };
+  const session = await readSession();
+
+  if (!session) {
+    return {
+      errors: {},
+      message: "Your session has ended. Please sign in again.",
+      values,
+    };
+  }
+
   const result = validateApplicationInput(raw);
 
   if (!result.ok) {
@@ -67,6 +78,13 @@ export async function changeApplicationStage(
   previousState: StageFormState,
   formData: FormData,
 ): Promise<StageFormState> {
+  const session = await readSession();
+
+  if (!session) {
+    return {
+      message: "Your session has ended. Please sign in again.",
+    };
+  }
   const result = validateStageChange({
     id: formData.get("id"),
     stage: formData.get("stage"),
