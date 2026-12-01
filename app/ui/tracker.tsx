@@ -30,7 +30,7 @@ export default async function Tracker() {
                 <h2 className="text-lg font-semibold">Applications</h2>
 
                 <Suspense fallback={<p className="text-green-700">Loading applications…</p>}>
-                    <ApplicationList />
+                    <ApplicationList userId={session.id} />
                 </Suspense>
             </section>
         </>
