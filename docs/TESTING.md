@@ -1,0 +1,178 @@
+# Test plan
+
+## How I work
+
+1. Write one failing test that names a behaviour.
+2. Write the smallest code that makes it pass.
+3. Refactor with the tests green.
+4. Commit. One behaviour per commit where practical.
+
+Test first applies to the code under test, which in Checkpoint 1 is the input validation. The pages, the forms and the database wiring are checked by hand and, once the flow exists, by one end-to-end test.
+
+The page that reads from PostgreSQL is an async Server Component. Jest does not support those, and the Next.js documentation recommends end-to-end tests for them, so the test that could come before the page is an end-to-end test.
+
+In Checkpoint 2, the ownership integration test was written after the feature, not before it. To show that it can fail, I removed `userId` from the `where` in `setApplicationStage`: the test that changes another user's application failed. With `userId` restored, every test passed.
+
+## Levels
+
+| Level | What runs | Example in this project | Tool | Status |
+|---|---|---|---|---|
+| Unit | One function on its own. No database, no browser | A job title made only of spaces is rejected | Jest | Test first |
+| Integration | Server code together with a real PostgreSQL test database. No browser | A user cannot change the stage of another user's application | Jest, with its own configuration | Added in Checkpoint 2, for the ownership rules |
+| End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | One test of the main flow, written once the features work |
+| Manual | The same path as end-to-end, done by hand in the browser and pgAdmin, with the result written down | The completion checklist from the brief | Browser, pgAdmin | Required by the brief; results in `docs/PROCESS.md` |
+
+Manual checks and end-to-end tests cover the same ground. The difference is who runs them: a person, when they remember to, or a script, on every pull request.
+
+Integration tests call the server code directly, so they reach cases that are awkward to produce from a browser, such as an unknown stage or an ID with no record.
+
+## Facts behind the validation tests
+
+Checked by running them in Node, not taken from memory.
+
+What `formData.get(name)` returns:
+
+| The request | The value |
+|---|---|
+| A text field with a value | A string, with any spaces the user typed |
+| A text field left blank | An empty string |
+| No field with that name | `null` |
+| A file sent under that name | A `File`, not a string |
+
+What the built-in URL parser does:
+
+| Text | Result |
+|---|---|
+| `https://example.com/jobs/1` | Parses |
+| `example.com`, `www.example.com/jobs`, `not a url` | Rejected: no scheme |
+| `ftp://example.com/file`, `javascript:alert(1)`, `mailto:someone@example.com` | Parses: the parser accepts any scheme, so the scheme needs its own check |
+| `http:example.com` | Parses, and becomes `http://example.com/` |
+| `https://`, `http://exa mple.com`, an empty string, spaces only | Rejected |
+| `  https://example.com  ` | Parses: the spaces around it are ignored |
+
+How the parser reports its answer:
+
+| Call | Text it can parse | Text it cannot parse |
+|---|---|---|
+| `new URL(text)` | Returns a `URL` object. In an `if`, an object is always true | Throws a `TypeError` with the message "Invalid URL". It never returns `null` or `false` |
+| `URL.canParse(text)` | Returns `true` | Returns `false` |
+| `URL.parse(text)` | Returns a `URL` object | Returns `null` |
+
+`URL.canParse()` and `URL.parse()` are newer than `new URL()`. They were checked in Node 22, and the project uses Node 24.
+
+What the `URL` object holds:
+
+- `protocol` is the scheme, in lower case and with the colon. `HTTPS://Example.COM/Jobs/1` gives `https:`, and `ftp://example.com/file` gives `ftp:`.
+- `href` is the normalised text. `https://www.google.co.uk` gives `https://www.google.co.uk/`, and `http:example.com` gives `http://example.com/`.
+
+What a link does with `http:example.com`, stored as typed. It depends on the page that shows it:
+
+| The page | Where the link points |
+|---|---|
+| `http://localhost:3000/` | `http://localhost:3000/example.com`: read as a path inside the same site |
+| A page served over https | `http://example.com/` |
+
+Checked in Node with `new URL(text, base)`, which follows the same URL standard as browsers. The `href` form, `http://example.com/`, points to the same place on any page.
+
+## Unit tests: create input
+
+The create input has three fields: company, job title and URL. The stage is not one of them. The brief says every application starts as Saved, so nobody submits a stage on create and the database default sets it. The stage is validated when it is updated (next section).
+
+Names only. Each one starts as a failing test.
+
+In the test data, an empty string stands for a field left blank in the form, and `null` stands for a field that is missing from the request. They are two cases: the form can only produce the first.
+
+A valid URL comes back in its normalised form, the `href` of the parsed URL: `http:example.com` comes back as `http://example.com/`, and `https://www.google.co.uk` gains a final slash. A URL field that is not text is treated as no URL.
+
+- accepts a company and a job title and returns them trimmed
+- rejects an empty company
+- rejects a null company
+- rejects a company made only of spaces
+- rejects an empty job title
+- rejects a null job title
+- rejects a job title made only of spaces
+- reports every field that is wrong (added after the first ten: no other test notices a function that stops at the first wrong field)
+- accepts a submission with no URL
+- accepts an http URL
+- accepts an https URL
+- rejects a URL with any other scheme
+- rejects text that is not a URL
+
+## Coverage
+
+`npm run test:coverage` runs the tests and measures coverage (`jest --coverage`).
+
+- The table at the end of the output is the summary: the share of statements, branches, functions and lines that ran, and the numbers of the lines that never ran. A branch is one side of a decision, such as each side of an `if`.
+- The full report is `coverage/lcov-report/index.html`. It shows each file with the lines that never ran marked.
+- The report lists only the files that a test imports. 100% for `validation.ts` says nothing about the rest of the app.
+- Coverage shows which lines ran, not which behaviours are checked. Two cases from Checkpoint 1, both with 100%: a copy of the function that stopped at the first wrong field passed the first ten tests, and a copy that turned a missing job title into the text "null" passed the first eleven. With thirteen tests, each of five deliberate breaks is noticed by at least one test: stopping at the first wrong field, turning a missing field into text, returning the URL as typed, accepting any scheme, and not trimming.
+
+## Unit tests: stage update input
+
+The ID arrives as text, from a hidden field. The stage arrives as text, from a select. Nobody types them, but anyone can send other values.
+
+- accepts each of the four stages
+- rejects a stage outside the four
+- rejects a stage written in another case
+- rejects the id %s, with `it.each`, for `abc`, `1.5`, `-3` and an empty value
+- rejects the id 0, because the ids start at 1
+- accepts the largest id that a PostgreSQL integer holds, 2147483647
+- rejects the first id above it, 2147483648
+- rejects an id that is not text
+- rejects a missing ID and a missing stage, and reports both
+
+Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an update arrives in a request, as text, and a request can be written by hand with any value.
+
+## Integration tests
+
+Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
+
+They call the data-access functions in `app/lib/applications.ts` directly, so the Server Actions stay thin.
+
+### Written
+
+In `app/lib/applications.integration.test.ts`:
+
+- a user can change the stage of their own application
+- a user cannot change the stage of another user's application: the result is `false`, and the stage stored in the database stays the same
+- another user's application gives the same result as a missing application
+
+### How they run
+
+- `npm run test:integration` runs every `app/**/*.integration.test.ts` file. `npm test` skips those files, so the unit tests still run without a database.
+- They use a separate database, `tracker_test`, on the same PostgreSQL server as the app. Its connection string is `TEST_DATABASE_URL`. The README has the command that creates it, once.
+- Before any test runs, `jest.integration.global-setup.ts` refuses to start when `TEST_DATABASE_URL` is missing or equals `DATABASE_URL`, because the tests delete data. Then it applies the migrations to the test database with `npx prisma migrate deploy`.
+- `jest.integration.setup.ts` points `DATABASE_URL` at the test database before each test file loads, so the app's own Prisma client connects there.
+- Each test deletes every user before it runs. Sessions and applications are deleted with their user, so every test starts from empty tables.
+- The files run one at a time (`maxWorkers: 1`), so two files never empty the same tables at once.
+- Jest runs with Node's `--experimental-vm-modules` flag. Prisma 7's generated client loads its query engine from an ES module, and Jest loads an ES module from a CommonJS test only with that flag (Jest documentation, "ECMAScript Modules"). Each run prints an `ExperimentalWarning`, which is expected.
+- The CI workflow starts a PostgreSQL 18 service with a `tracker_test` database, and runs the integration tests after the unit tests.
+
+### Candidates not written yet
+
+- creating a valid application stores it with the stage Saved and the right owner
+- an invalid submission stores nothing
+- listing returns only the signed-in user's applications, newest first
+- a database failure returns the error result and never reports success
+
+## End-to-end test
+
+Decision: one test, with Playwright. Telmo suggested simple tests and end-to-end tests, and at least one role I am targeting asks for Jest and Playwright.
+
+- create an application, see it first in the list with the stage Saved, then change its stage to Interview
+
+It is written after the features, as a safety net for the main flow. The plan is to run it against the production build and a real PostgreSQL, locally and in the CI workflow.
+
+## Manual checks
+
+See the table in `docs/PROCESS.md`. It follows the completion checklist one line at a time.
+
+How to reach the cases that the interface does not offer:
+
+- An invalid stage: change the value of an option in the browser's developer tools, then submit.
+- A valid ID with no matching record: with the list open, delete the row in pgAdmin, then change its stage in the page.
+- A database failure during a write: stop the database with `docker compose down`, submit the form, then start it again with `docker compose up -d`.
+- Another user's application: signed in as account B, open the developer tools and find the stage form of one of B's applications. Change the value of its hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and submit. The page says that the application could not be found, and pgAdmin shows A's stage unchanged.
+- An action without a session: open the tracker in two tabs, sign out in one, then submit a form in the other. The page says "Your session has ended. Please sign in again.", and nothing is saved.
+- An expired session: in pgAdmin, set the `expires_at` of your row in `sessions` to a time in the past, then refresh the tracker. The page shows the prompt to sign in, and the row is gone.
+- A failed callback: in a signed-out window, open http://localhost:3000/auth/callback directly. The page shows "Sign-in failed. Please try again.", and the window stays signed out.
