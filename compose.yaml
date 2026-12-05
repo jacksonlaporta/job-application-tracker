@@ -13,5 +13,16 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql
 
+  test-db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ${TEST_POSTGRES_USER:?set TEST_POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?set TEST_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${TEST_POSTGRES_DB:?set TEST_POSTGRES_DB in .env}
+    ports:
+      - "${TEST_POSTGRES_PORT:-5434}:5432"
+    tmpfs:
+      - /var/lib/postgresql
+
 volumes:
   postgres_data:

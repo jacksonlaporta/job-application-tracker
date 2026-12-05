@@ -144,13 +144,13 @@ In `app/lib/applications.integration.test.ts`:
 ### How they run
 
 - `npm run test:integration` runs every `app/**/*.integration.test.ts` file. `npm test` skips those files, so the unit tests still run without a database.
-- They use a separate database, `tracker_test`, on the same PostgreSQL server as the app. Its connection string is `TEST_DATABASE_URL`. The README has the command that creates it, once.
+- They use a separate PostgreSQL server, the `test-db` service in `compose.yaml`, with its own user and password, so the test credentials reach no other database. Its data is held in memory (`tmpfs`), so the database is empty each time its container starts. Its connection string is `TEST_DATABASE_URL`. The reasons are in ADR 0012.
 - Before any test runs, `jest.integration.global-setup.ts` refuses to start when `TEST_DATABASE_URL` is missing or equals `DATABASE_URL`, because the tests delete data. Then it applies the migrations to the test database with `npx prisma migrate deploy`.
 - `jest.integration.setup.ts` points `DATABASE_URL` at the test database before each test file loads, so the app's own Prisma client connects there.
 - Each test deletes every user before it runs. Sessions and applications are deleted with their user, so every test starts from empty tables.
 - The files run one at a time (`maxWorkers: 1`), so two files never empty the same tables at once.
 - Jest runs with Node's `--experimental-vm-modules` flag. Prisma 7's generated client loads its query engine from an ES module, and Jest loads an ES module from a CommonJS test only with that flag (Jest documentation, "ECMAScript Modules"). Each run prints an `ExperimentalWarning`, which is expected.
-- The CI workflow starts a PostgreSQL 18 service with a `tracker_test` database, and runs the integration tests after the unit tests.
+- The CI workflow follows the same rule: it starts a PostgreSQL 18 service container that holds only the `tracker_test` database and is removed when the job ends, and runs the integration tests after the unit tests.
 
 ### Candidates not written yet
 
