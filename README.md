@@ -46,7 +46,7 @@ The project is built in checkpoints. The later ones are an outline and may chang
    cp .env.example .env
    ```
 
-3. Start PostgreSQL:
+3. Start PostgreSQL. This starts two databases: one for the app, and one for the integration tests:
 
    ```bash
    docker compose up -d
@@ -138,16 +138,22 @@ Cognito accepts only an exact match, so `APP_URL` must be `http://localhost:3000
 | `POSTGRES_DB`           | Database created on first start                                                                                       |
 | `POSTGRES_PORT`         | Port on your machine that maps to PostgreSQL. Defaults to 5432                                                        |
 | `DATABASE_URL`          | Connection string used by the app. It must match the values above                                                     |
-| `TEST_DATABASE_URL`     | Connection string for the integration tests: the `tracker_test` database on the same server. It must differ from `DATABASE_URL` |
+| `TEST_POSTGRES_USER`    | Database user of the test database, a separate PostgreSQL server                                                      |
+| `TEST_POSTGRES_PASSWORD` | Password for that user                                                                                               |
+| `TEST_POSTGRES_DB`      | The test database, created each time its container starts                                                             |
+| `TEST_POSTGRES_PORT`    | Port on your machine that maps to the test database. Defaults to 5434                                                 |
+| `TEST_DATABASE_URL`     | Connection string used by the integration tests. It must match the `TEST_POSTGRES_` values, and differ from `DATABASE_URL` |
 | `APP_URL`               | The address the app runs at, `http://localhost:3000`. The callback and sign-out addresses are built from it            |
 | `COGNITO_ISSUER`        | The user pool's issuer URL, from the `Issuer` output                                                                  |
 | `COGNITO_DOMAIN`        | The managed login domain, from the `ManagedLoginUrl` output                                                           |
 | `COGNITO_CLIENT_ID`     | The app client's ID, from the `ClientId` output                                                                       |
 | `COGNITO_CLIENT_SECRET` | The app client's secret. Read with the AWS CLI, never committed                                                       |
 
-If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to a free port such as 5433 and use the same port in `DATABASE_URL` and `TEST_DATABASE_URL`.
+If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to a free port such as 5433 and use the same port in `DATABASE_URL`. The same applies to `TEST_POSTGRES_PORT` and `TEST_DATABASE_URL`.
 
-The user, password and database name are applied only when the data volume is first created. To change them later, reset the database.
+The user, password and database name of the app's database are applied only when the data volume is first created. To change them later, reset the database. The test database keeps its data in memory, so it is created again, empty, each time its container starts, and new `TEST_POSTGRES_` values apply at the next start.
+
+The test database has its own user and password, which reach no other database. The integration tests delete data, so they never use the credentials of the app's database.
 
 Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the prompt to sign in.
 
@@ -155,13 +161,12 @@ Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page 
 
 | Purpose                                    | Command                                                         |
 | ------------------------------------------ | --------------------------------------------------------------- |
-| Start the database                         | `docker compose up -d`                                          |
-| Check that it is running                   | `docker compose ps`                                             |
-| Create the integration test database, once | `docker compose exec db sh -c 'createdb -U "$POSTGRES_USER" tracker_test'` |
-| Stop it and keep the data                  | `docker compose down`                                           |
-| Reset to an empty database                 | `docker compose down -v`                                        |
+| Start both databases                       | `docker compose up -d`                                          |
+| Check that they are running                | `docker compose ps`                                             |
+| Stop both and keep the app's data          | `docker compose down`                                           |
+| Reset the app's database to empty          | `docker compose down -v`                                        |
 
-`docker compose down -v` also removes the test database. Create it again before running the integration tests.
+Stopping the test database's container deletes its data. The integration tests apply the migrations before they run, so an empty test database needs no other step.
 
 ### Prisma commands
 
@@ -193,7 +198,7 @@ Names: the Prisma schema uses singular models and camelCase fields, such as `App
 
 The coverage run prints a table and writes the full report to `coverage/`. To read it, open `coverage/lcov-report/index.html` in a browser.
 
-The integration tests run against the `tracker_test` database, so it must be running and created first (see [Database commands](#database-commands)). Before the tests start, they:
+The integration tests run against the test database, the `test-db` service, so it must be running first (see [Database commands](#database-commands)). Before the tests start, they:
 
 - refuse to run when `TEST_DATABASE_URL` is missing, or when it is the same as `DATABASE_URL`, because the tests delete data;
 - apply the migrations to the test database with `npx prisma migrate deploy`.
