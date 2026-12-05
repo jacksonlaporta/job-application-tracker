@@ -29,7 +29,7 @@ The project is built in checkpoints. The later ones are an outline and may chang
 
 - Node.js 24. The exact version is in `.nvmrc`
 - npm
-- Docker, to run PostgreSQL
+- Docker, to run PostgreSQL and to build the production image
 - An AWS account and the AWS CLI version 2, to deploy the Cognito user pool
 
 ## Getting started from a fresh clone
@@ -183,6 +183,71 @@ The Prisma CLI reads its settings, including the database URL, from `prisma7.con
 
 Names: the Prisma schema uses singular models and camelCase fields, such as `Application` and `createdAt`. The database uses plural snake_case names, such as `applications` and `created_at`. SQL written by hand uses the database names.
 
+## Running the production image locally
+
+The `Dockerfile` builds two images from the same source, both for the processor architecture of the machine that builds them (ARM64 on Apple silicon):
+
+| Target    | Image             | What it does                                                                              |
+| --------- | ----------------- | ----------------------------------------------------------------------------------------- |
+| `runner`  | `tracker`         | The app: the Next.js standalone server on port 3000, run as the unprivileged `node` user |
+| `migrate` | `tracker-migrate` | Runs `prisma migrate deploy` once and exits                                               |
+
+Both images are tagged with the short hash of the Git commit they were built from, so the running version can always be traced to a commit. Build from a clean working tree, or the image holds changes that the tag does not name.
+
+1. Start the app's database with `docker compose up -d`, and stop `npm run dev` if it is running, so that port 3000 is free.
+
+2. Build both images:
+
+   ```bash
+   TAG=$(git rev-parse --short HEAD)
+   docker build --target migrate -t tracker-migrate:$TAG .
+   docker build -t tracker:$TAG .
+   ```
+
+3. Create `.env.docker` at the root of the repository, with the six variables the app reads. Copy the values from `.env`, with two differences:
+
+   - no quotes around any value, because `docker run --env-file` keeps quotes as part of the value;
+   - `host.docker.internal` instead of `localhost` in `DATABASE_URL`, because inside a container `localhost` is the container itself.
+
+   ```
+   APP_URL=http://localhost:3000
+   COGNITO_ISSUER=<as in .env>
+   COGNITO_DOMAIN=<as in .env>
+   COGNITO_CLIENT_ID=<as in .env>
+   COGNITO_CLIENT_SECRET=<as in .env>
+   DATABASE_URL=postgresql://<user>:<password>@host.docker.internal:5433/<database>
+   ```
+
+   Git ignores the file, through the `.env*` rule in `.gitignore`, and `.dockerignore` keeps it out of the image.
+
+4. Apply the migrations from the `migrate` image:
+
+   ```bash
+   docker run --rm --env-file .env.docker tracker-migrate:$TAG
+   ```
+
+   The output names `host.docker.internal:5433`, and ends with `No pending migrations to apply.` when the database is up to date.
+
+5. Start the app from the `runner` image:
+
+   ```bash
+   docker run --rm --name tracker-local -p 3000:3000 --env-file .env.docker tracker:$TAG
+   ```
+
+6. In a second terminal, check which version is running:
+
+   ```bash
+   docker ps --filter name=tracker-local --format '{{.Image}}'
+   ```
+
+   It prints `tracker:` followed by the commit hash.
+
+7. Open http://localhost:3000, sign in, create an application and change its stage.
+
+8. Stop the app with `docker stop tracker-local`. The container is removed when it stops.
+
+The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. Chrome and Firefox accept `Secure` cookies on `http://localhost`.
+
 ## Verification commands
 
 | Purpose                               | Command                    |
@@ -251,6 +316,8 @@ Two browser profiles keep two separate sets of cookies, so two accounts can be s
 | `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool                                        |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
+| `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |
+| `.dockerignore`         | Keeps `.env` files, `node_modules`, build output, `infra/` and `docs/` out of the image                         |
 | `docs/`                 | Project documents                                                                                               |
 | `.github/workflows/`    | The CI workflow and the automatic review                                                                        |
 
