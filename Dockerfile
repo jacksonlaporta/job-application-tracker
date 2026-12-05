@@ -5,6 +5,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends openssl && r
 WORKDIR /app
 COPY package.json package-lock.json prisma7.config.ts ./
 COPY prisma ./prisma
+COPY app/lib/database-url.ts ./app/lib/
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 FROM node:${NODE_VERSION} AS builder

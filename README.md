@@ -138,6 +138,11 @@ Cognito accepts only an exact match, so `APP_URL` must be `http://localhost:3000
 | `POSTGRES_DB`           | Database created on first start                                                                                       |
 | `POSTGRES_PORT`         | Port on your machine that maps to PostgreSQL. Defaults to 5432                                                        |
 | `DATABASE_URL`          | Connection string used by the app. It must match the values above                                                     |
+| `DATABASE_HOST`         | Database host. Read only when `DATABASE_URL` is not set, as in the deployed tasks                                     |
+| `DATABASE_PORT`         | Database port. Read only when `DATABASE_URL` is not set                                                               |
+| `DATABASE_USER`         | Database user. Read only when `DATABASE_URL` is not set                                                               |
+| `DATABASE_PASSWORD`     | Database password, percent-encoded in the connection string. Read only when `DATABASE_URL` is not set                 |
+| `DATABASE_NAME`         | Database name. Read only when `DATABASE_URL` is not set                                                               |
 | `TEST_POSTGRES_USER`    | Database user of the test database, a separate PostgreSQL server                                                      |
 | `TEST_POSTGRES_PASSWORD` | Password for that user                                                                                               |
 | `TEST_POSTGRES_DB`      | The test database, created each time its container starts                                                             |
@@ -148,6 +153,8 @@ Cognito accepts only an exact match, so `APP_URL` must be `http://localhost:3000
 | `COGNITO_DOMAIN`        | The managed login domain, from the `ManagedLoginUrl` output                                                           |
 | `COGNITO_CLIENT_ID`     | The app client's ID, from the `ClientId` output                                                                       |
 | `COGNITO_CLIENT_SECRET` | The app client's secret. Read with the AWS CLI, never committed                                                       |
+
+When `DATABASE_URL` is not set, the connection string is built from the five `DATABASE_` variables, with TLS required (ADR 0016, ADR 0018). Set all five or none: with only some of them, the app and the Prisma commands stop with an error that names the missing ones.
 
 If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to a free port such as 5433 and use the same port in `DATABASE_URL`. The same applies to `TEST_POSTGRES_PORT` and `TEST_DATABASE_URL`.
 

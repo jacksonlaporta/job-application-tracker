@@ -2,12 +2,13 @@
 // npm install --save-dev prisma dotenv
 import "dotenv/config";
 import { defineConfig } from "prisma/config";
+import { databaseUrl } from "./app/lib/database-url";
 
-const databaseUrl = process.env["DATABASE_URL"];
+const url = databaseUrl();
 
-if (!databaseUrl) {
+if (!url) {
   console.warn(
-    "DATABASE_URL is not set. Copy .env.example to .env before running a Prisma command that connects to the database.",
+    "No database connection is set. Copy .env.example to .env, or set DATABASE_HOST, DATABASE_PORT, DATABASE_USER, DATABASE_PASSWORD and DATABASE_NAME, before running a Prisma command that connects to the database.",
   );
 }
 
@@ -17,6 +18,6 @@ export default defineConfig({
     path: "prisma/migrations",
   },
   datasource: {
-    url: process.env["DATABASE_URL"],
+    url,
   },
 });
