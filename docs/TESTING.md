@@ -19,7 +19,7 @@ In Checkpoint 2, the ownership integration test was written after the feature, n
 |---|---|---|---|---|
 | Unit | One function on its own. No database, no browser | A job title made only of spaces is rejected | Jest | Test first |
 | Integration | Server code together with a real PostgreSQL test database. No browser | A user cannot change the stage of another user's application | Jest, with its own configuration | Added in Checkpoint 2, for the ownership rules |
-| End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | One test of the main flow, written once the features work |
+| End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | One test of the main flow, written once the features work (task 8) |
 | Manual | The same path as end-to-end, done by hand in the browser and pgAdmin, with the result written down | The completion checklist from the brief | Browser, pgAdmin | Required by the brief; results in `docs/PROCESS.md` |
 
 Manual checks and end-to-end tests cover the same ground. The difference is who runs them: a person, when they remember to, or a script, on every pull request.
@@ -58,7 +58,7 @@ How the parser reports its answer:
 | `URL.canParse(text)` | Returns `true` | Returns `false` |
 | `URL.parse(text)` | Returns a `URL` object | Returns `null` |
 
-`URL.canParse()` and `URL.parse()` are newer than `new URL()`. They were checked in Node 22, and the project uses Node 24.
+`URL.canParse()` and `URL.parse()` are newer than `new URL()`. They were checked in Node 22, and the project uses Node 24. To confirm with `npm run typecheck`: that the project's TypeScript version knows them.
 
 What the `URL` object holds:
 
@@ -72,7 +72,7 @@ What a link does with `http:example.com`, stored as typed. It depends on the pag
 | `http://localhost:3000/` | `http://localhost:3000/example.com`: read as a path inside the same site |
 | A page served over https | `http://example.com/` |
 
-Checked in Node with `new URL(text, base)`, which follows the same URL standard as browsers. The `href` form, `http://example.com/`, points to the same place on any page.
+Checked in Node with `new URL(text, base)`, which follows the same URL standard as browsers. TODO: confirm in a browser. The `href` form, `http://example.com/`, points to the same place on any page.
 
 ## Unit tests: create input
 
@@ -97,10 +97,12 @@ A valid URL comes back in its normalised form, the `href` of the parsed URL: `ht
 - accepts an https URL
 - rejects a URL with any other scheme
 - rejects text that is not a URL
+- edge cases I identified myself, for values submitted outside the form:
+  - TODO
 
 ## Coverage
 
-`npm run test:coverage` runs the tests and measures coverage (`jest --coverage`).
+`npm run test:coverage` runs the tests and measures coverage (`jest --coverage`). TODO: confirm that `collectCoverage` is no longer set in `jest.config.ts`, so that `npm test` and the CI workflow run without it.
 
 - The table at the end of the output is the summary: the share of statements, branches, functions and lines that ran, and the numbers of the lines that never ran. A branch is one side of a decision, such as each side of an `if`.
 - The full report is `coverage/lcov-report/index.html`. It shows each file with the lines that never ran marked.
@@ -122,6 +124,8 @@ The ID arrives as text, from a hidden field. The stage arrives as text, from a s
 - rejects a missing ID and a missing stage, and reports both
 
 Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an update arrives in a request, as text, and a request can be written by hand with any value.
+- edge cases I identified myself:
+  - TODO
 
 ## Integration tests
 
@@ -155,9 +159,9 @@ In `app/lib/applications.integration.test.ts`:
 - listing returns only the signed-in user's applications, newest first
 - a database failure returns the error result and never reports success
 
-## End-to-end test
+## End-to-end test (task 8)
 
-Decision: one test, with Playwright. Telmo suggested simple tests and end-to-end tests, and at least one role I am targeting asks for Jest and Playwright.
+Decision: one test, with Playwright. The project uses Jest for unit and integration tests and Playwright for end-to-end tests.
 
 - create an application, see it first in the list with the stage Saved, then change its stage to Interview
 

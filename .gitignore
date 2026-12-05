@@ -42,3 +42,8 @@ yarn-error.log*
 next-env.d.ts
 
 /app/generated/prisma
+
+# local working
+/CLAUDE.local.md
+/docs/tasks/
+/docs/repository-settings.md
