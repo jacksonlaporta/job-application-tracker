@@ -60,17 +60,75 @@ A database failure can be simulated to check if the app is only showing success 
 
 ### To check during implementation
 
-- My answer 2 describes a separate page and a redirect. The brief asks for one page with the form and the list, so there is no redirect. The list is read from the database on every request, so there is no cache to invalidate either. To confirm while building the form: the Server Action calls `refresh()` from `next/cache`, and Next.js renders the page again in the same response.
+- My answer 2 describes a separate page and a redirect. The brief asks for one page with the form and the list, so there is no redirect. The list is read from the database on every request, so there is no cache to invalidate either. The Server Action calls `refresh()` from `next/cache`, and Next.js renders the page again in the same response. Confirmed while building the form: after a save, the list shows the new application with no reload.
+
+## Manual test results
+
+| # | Check | Expected | Result |
+| --- | --- | --- | --- |
+| 1 | From an empty database, follow the README: apply the migration and start the app | The empty state is shown | Passed: after `docker compose down -v` and `docker compose up -d`, the database had no tables. `npx prisma migrate deploy` created them, signed out the page asked me to sign in, and after signing in it showed the form and the empty-state message. Run again on the Checkpoint 2 code, where the tracker needs a signed-in account |
+| 2 | Save two applications, one with a URL and one without | Newest at the top, both with the stage Saved | Passed: the newer one is at the top, both have the stage Saved, and the form is cleared after each save |
+| 3a | Submit a blank company | Validation message, no record created | Passed: the company message is shown, the job title that was typed stays in its field, and no record is created |
+| 3b | Submit a job title containing only spaces | Validation message, no record created | Passed: the job title message is shown, and no record is created |
+| 3c | Submit an invalid URL | Validation message, no record created | Passed: with `google.co.uk`, the form shows "Enter a URL that starts with http:// or https://, such as https://example.com/jobs/123", and no record is created |
+| 4a | Change the stage to Interview | The stage is updated | Passed: the list shows Interview |
+| 4b | Submit an invalid stage | Rejected, data unchanged | Passed: with an option edited in the browser's developer tools, the form shows "Choose one of the stages in the list", and the record does not change |
+| 4c | Submit a valid ID with no matching record | Application-not-found message, data unchanged | Passed: with the row deleted in pgAdmin before submitting, the form shows "This application could not be found. It may have been removed." |
+| 5 | Refresh the page and restart Next.js | Both applications and the updated stage are still there | Passed |
+| 6 | Simulate a database failure during a write | An error is shown and the entered values are preserved | Passed: with the database stopped, the form shows "The application could not be saved. Please try again." and keeps the values. The server log has one JSON line with the event `application.create.failed` |
+| 7 | Run `npm run typecheck` and `npm run build` | Both succeed; commands and output recorded below | Passed: both commands end with exit code 0. Run again on the Checkpoint 2 code; output below |
+
+### Commands and results
+
+Run with Node.js 24.22.2 and npm 12.2.3, on the code of `main` at the end of Checkpoint 2.
+
+`npm run typecheck` runs `tsc --noEmit`. It printed no errors and ended with exit code 0.
+
+`npm run build` runs `next build`. It ended with exit code 0:
+
+```text
+▲ Next.js 16.4.6 (Turbopack)
+- Cache Components enabled
+- Partial Prefetching enabled
+
+✓ Compiled successfully in 14.8s
+  Finished TypeScript in 2.3s ...
+✓ Generating static pages using 7 workers (6/6) in 304ms
+
+Route (app)
+┌ ◐ /
+├ ○ /_not-found
+├ ƒ /auth/callback
+└ ƒ /auth/sign-in
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+ƒ  (Dynamic)            server-rendered on demand
+```
+
+The tracker page, `/`, is partly prerendered: its static shell is built in advance, and the part that reads the session and the list streams in at request time, inside `<Suspense>`. The two sign-in routes run on every request.
+
+## One technical decision I can defend
+
+I validate every application in the Server Action, and the database enforces the rules that must hold for every write.
+
+The alternatives were to validate only in the app, or only in the database. Validation only in the app protects the form, but not the other ways a row can be written: pgAdmin, a script, a future feature such as the spreadsheet import of Checkpoint 4, or a bug in my own code. Constraints only in the database protect the data, but a constraint error is a message for a developer, not for the person filling in the form, and it arrives one field at a time.
+
+So each layer does what it is good at. The Server Action, through `validateApplicationInput` in `app/lib/validation.ts`, trims the job title and the company and rejects them when they are empty, accepts a URL only when it starts with `http://` or `https://`, and returns a message for each field while keeping the values the person typed. The database has `NOT NULL` on the required columns, the `stages` enum, so no other stage can be stored, and two check constraints, `application_title_check` and `application_company_check`, that reject a job title or a company with no visible character (`~ '\S'`). The Prisma 7 schema cannot express check constraints, so they are written in SQL in their own migration, `20261116030439_add_blank_checks`.
+
+The cost is that the rules live in two places, and the check constraints do not appear in `schema.prisma`, so someone reading only the schema misses them. The two layers are also not identical: the app trims the values, while the database only rejects values that are blank. A value with spaces around it written directly to the database is stored as it is. I accept that, because those spaces make the data untidy but not wrong. The URL scheme is checked only in the app; a check constraint for it would be the next rule to move into the database. My answer 3 under "Before coding" lists fewer rules for the database than it now enforces: `NOT NULL` alone accepts an empty string or a string of spaces, and the check constraints, added with the first migration, close that gap.
+
+How I verified it: checks 3a to 3c above show the app's messages, with no record created. For the database, I ran inserts that bypass the app, each inside a transaction that was rolled back. A job title of only spaces failed with `application_title_check`, an empty company with `application_company_check`, the stage `Offer` with "invalid input value for enum stages", and a missing job title with the `NOT NULL` constraint. A job title with spaces around it was accepted as it was, as described above.
 
 ## AI usage
 
-I use three AI tools in this project: Claude in a chat, Claude Code for pull request reviews, and the assistant in the Prisma documentation. A detailed table comes with the final version of this document. In short:
+I use three AI tools in this project: Claude in a chat, Claude Code for pull request reviews, and the assistant in the Prisma documentation.
 
-- Tutor and reviewer. I write the application code and the answers above myself. When I am stuck, Claude gives me a complete example in another domain, such as a list of books, and I adapt it. It also reviews what I write and points out gaps, which I fix by hand.
+- Examples and review. I write the application code and the answers above myself. Claude gives me a complete example in another domain, a list of books, and I adapt it: the validation with its tests, the form with its Server Action, and the change of a status. It also reviews what I write and points out gaps, which I fix by hand. For example, it broke copies of my validation on purpose to show which rules no test was holding.
 - Set-up and infrastructure, where the assistant wrote the most. It proposed or wrote out the Docker Compose file, the CI workflows, the Prisma schema with the stage enum, the SQL of the two check constraints, the Prisma client set-up file from the Prisma guide, the logger and `instrumentation.ts`. I typed them in, changed what did not fit and ran them.
 - Second opinion. I asked the assistant in the Prisma documentation about check constraints and about each version of my schema.
 - Documents. Claude drafts the README and the notes in this file, and I review them. The four answers under "Before coding" are mine.
-- Pull request review. Claude Code reviews every pull request automatically. The review is advisory: I read it and write any fix by hand.
+- Pull request review. Claude Code reviews every pull request automatically. The review is advisory: I read it and write any fix by hand. One finding was wrong, about the name of the Prisma config file, and I answered it with the Prisma release notes. Another was right: the README said that the list shows the newest application first, and my query sorted by job title. I fixed the query.
 
 How I check the results: every change goes through the lint, the type check, the unit tests and the production build in the CI workflow, and I check the behaviour by hand in the browser and in the database. That is how a wrong suggestion was caught: an optional logging setting for Prisma made Next.js report an error while it prerendered the page, so I removed it.
 
@@ -105,3 +163,56 @@ Checkpoint 1 never recorded an owner, so there is no original owner to find for 
 To verify it, I follow the README from a clean clone and check in pgAdmin that the `applications` table starts empty, with the owner column required and a foreign key to `users`, and that `npx prisma migrate status` reports no pending migration. Then I sign in as accounts A and B, create one application with each, and check in pgAdmin that every row has an owner and that it is the right account.
 
 In production, I would keep the rows. Because no owner was ever recorded, an account has to be chosen explicitly, in three steps: a first migration adds the owner column as optional, a script assigns every existing row to the chosen account, and a second migration makes the column required. The chosen account must have signed in once before the script runs, so that its `users` row exists.
+
+## Browser tests
+
+Run locally, against the checklist of the brief. I checked the data in pgAdmin after each test.
+
+| Test | Expected | What happened | Difference |
+| --- | --- | --- | --- |
+| Two accounts | Each account sees only its own application | Each page listed only its own application, and in the database each row's `user_id` matched the account that created it. The two accounts needed two separate browser contexts: one browser profile holds one session cookie, so signing in as the second account replaces the first account's cookie | None. The two applications were created on 1 December, not during this run |
+| Sign-out in another tab | The app asks me to sign in again, and nothing is saved | Saving the open form showed "Your session has ended. Please sign in again." The title and company I had typed stayed in the form, and no row was added. Sign-out had deleted only that browser's session row | Small: the message has no link, so I had to refresh the page to see the sign-in prompt |
+| Session expiry | The app asks me to sign in again | After I set `expires_at` of my session to a minute in the past and refreshed, the page showed the sign-in prompt, and the expired session row had been deleted | None |
+| Stage change after sign-out in another tab | The stage change is refused, and the stage stays the same | Changing the stage in the first tab after signing out in the second showed "Your session has ended. Please sign in again.", and the stage in the database did not change | None |
+| Failed callback | I stay signed out, and the page says that sign-in failed | Opening `/auth/callback` directly while signed out showed "Sign-in failed. Please try again.", and the tracker still showed the sign-in prompt | None |
+| Each account changes a stage | Each account can change the stage of its own application, and sees only its own records | Accounts A and B each created an application and changed its stage; after a refresh, each list showed only its own application, with the new stage | None |
+| README from a clean clone | Following the README from a new clone gives a working app | In a new clone, with my `.env` copied in, the steps of "Getting started from a fresh clone" ended with the app running, and I could sign in and see the empty list | None |
+
+Something I noticed along the way: each sign-in creates a new session row. When the browser's cookie is replaced, the older rows stay valid in the database until they expire, after seven days. No browser holds their identifiers any more, and the database keeps only a hash of each, so they cannot be used. Signing out ends only the session of the browser that signs out.
+
+## Checks I ran
+
+| Check | Result |
+| --- | --- |
+| `npm test` | Passed: 3 suites, 40 tests. Coverage is 100% for the files the unit tests cover: `validation.ts`, `stage-input.ts` and `login-attempt.ts` |
+| `npm run lint` | Passed: no problems, exit code 0 |
+| `npm run typecheck` | Passed: no errors, exit code 0 |
+| `npm run build` | Passed: the same routes as in Checkpoint 1's "Commands and results" |
+| `npm run test:integration` | Passed: 3 tests against the `tracker_test` database, after `prisma migrate deploy` found the 4 migrations already applied |
+| The treatment of the Checkpoint 1 rows | Verified: after `docker compose down -v` and `npx prisma migrate deploy`, the `applications` table was empty, `user_id` was `NOT NULL`, the foreign key `applications_user_id_fkey` pointed to `users`, and `npx prisma migrate status` reported the schema as up to date. The two-account browser test then showed every row with the owner that created it |
+
+The three integration tests are the regression tests for ownership:
+
+- a user can change the stage of their own application;
+- a user cannot change the stage of another user's application, and its stage stays the same;
+- another user's application gives the same result as a missing application.
+
+## One decision I can explain
+
+The stage update checks ownership and changes the row in a single database operation: `setApplicationStage` in `app/lib/applications.ts` calls `updateMany` with both the application id and the signed-in user's id in the `where`, and returns whether the count of changed rows is 1.
+
+The alternative was to read the application first, check its owner in the code, and then update it by id. That is two operations, and two code paths: one for "missing" and one for "belongs to someone else". Between the read and the write, the row can change or disappear, and if the two paths answer differently, a visitor can tell whether an id exists for another user.
+
+With the owner in the `where`, the database applies the check and the change together, so there is nothing to change in between. A missing application and another user's application both change no rows, so the action gives the same "This application could not be found" result for both, as the brief asks. The owner comes from the session on the server, never from the form, which sends only the application id and the stage.
+
+The cost: `updateMany` returns only a count, not the updated row, so the page reads the list again after the change. And the rule depends on every query remembering the owner. The list and the create take the user's id as a parameter too, so a query without an owner stands out in review.
+
+How I verified it: the second and third integration tests above. I wrote the tests after the feature, so I checked that they catch the mistake they are there for: with `userId` removed from the `where`, the ownership test failed; with it back, it passed.
+
+## AI usage
+
+The same three tools as in Checkpoint 1.
+
+- Infrastructure and sign-in. Claude wrote the AWS CDK stack for the Cognito user pool, and I reviewed it and deployed it. For the sign-in route and its callback it gave me examples from the list of books, and I adapted them. The automatic review found a real mistake there: the two routes used different names for the same cookie, so no sign-in could have worked. Claude's first plan for this checkpoint left out two requirements, because the chat had lost that part of the conversation. I pasted the requirements again and the plan changed: the tokens are kept and renewed with the refresh token, and the user pool is defined with CDK. The Checkpoint 2 brief then replaced the first of the two: the app keeps its own session in the database, and the Cognito tokens are not kept.
+- The answers under "Before coding". Claude walked me through the callback, and I wrote the four answers. It reviewed them three times, explaining each time what was missing or wrong, and I rewrote them. Claude then polished the last version in my style, adding the points I had still missed: what the cookie holds, the single database operation and the same "not found" result for another user's record, and how I verify the treatment of the Checkpoint 1 rows.
+- Decisions. Claude set out the options and trade-offs of the five decisions in the plan. I chose a `users` table and a reset of the local database, and took its recommendation for the other three: a hash of the session identifier, a session of seven days, and sign-out through a Server Action. Claude drafted the decision records 0006 to 0010 for me to review.
