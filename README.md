@@ -251,5 +251,6 @@ Two browser profiles keep two separate sets of cookies, so two accounts can be s
 
 ## Documentation
 
-- `docs/PROCESS.md`: answers, manual test results and decisions for the checkpoint review
+- `docs/PROCESS.md`: design notes, manual test results and technical decisions
 - `docs/TESTING.md`: the test plan
+- `docs/adr/`: the decision records
