@@ -1,6 +1,6 @@
 # ADR 0015: The deployed database is Amazon RDS for PostgreSQL, with no route to the internet
 
-- Status: Accepted
+- Status: Accepted. The storage, the encryption and the removal were added on 7 December 2026: see the amendment at the end
 - Date: 5 December 2026
 
 ## Context
@@ -31,3 +31,11 @@ Option A: Amazon RDS for PostgreSQL, `db.t4g.micro`, Single-AZ, in subnets with 
 - No computer outside the VPC can reach the database, so the migrations run as an ECS task (ADR 0013).
 - The instance class is ARM64 (Graviton), like the app's tasks (ADR 0014).
 - One Availability Zone means no automatic failover. That fits a demo environment, not a production one.
+
+## Amendment, 7 December 2026: storage, encryption and removal
+
+CDK's defaults do not fit this database: 100 GB of gp2 storage, not encrypted, and a snapshot kept when the database is removed. The stack sets these values instead:
+
+- 20 GB of gp3 storage, the smallest size that gp3 allows, with no storage autoscaling. Storage can be made larger later, but not smaller.
+- Encryption at rest with the default AWS key, at no extra charge. "You can only encrypt an Amazon RDS DB instance when you create it" (Amazon RDS User Guide, "Encrypting Amazon RDS resources").
+- The `DESTROY` removal policy. Removing the stack deletes the database with its data and keeps no snapshot. The data is fictional.
