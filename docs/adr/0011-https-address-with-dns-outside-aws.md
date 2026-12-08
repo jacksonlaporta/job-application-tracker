@@ -15,13 +15,13 @@ ACM proves control of a name with a `CNAME` record. Validation fails after 72 ho
 
 ### A. Keep the DNS at the current provider, and add the records by hand
 
-- For: no cost, and the other records of the domain are not touched.
+- For: the other records of the domain are not touched.
 - Against: CDK cannot create the records. Two `CNAME` records are added by hand at the DNS provider: the ACM validation record, and the subdomain pointing to the load balancer's DNS name. That name changes when the load balancer is recreated, so the second record must then be updated.
 
 ### B. Move the DNS of the whole domain to Route 53
 
 - For: CDK creates the validation record and an alias record for the load balancer, and keeps them correct after every deployment.
-- Against: every existing record of the domain has to be copied to Route 53 before the name servers change, or the rest of the domain stops working. A hosted zone costs 0.50 US dollars a month, about £0.39.
+- Against: every existing record of the domain has to be copied to Route 53 before the name servers change, or the rest of the domain stops working.
 
 ## Decision
 

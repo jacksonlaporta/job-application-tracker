@@ -11,24 +11,22 @@ The app and the migrations run as ECS Fargate tasks (ADR 0013). The tasks connec
 
 The database is in subnets with no route to the internet (ADR 0015). The tasks reach it inside the VPC, so this decision does not affect it.
 
-Prices are for `eu-west-2`, before VAT (AWS Price List API, 5 December 2026).
-
 ## Options
 
 ### A. Public subnets, with a public IP address for each task
 
-- For: nothing extra to run. A public IPv4 address costs 0.005 US dollars an hour, about £2.82 a month.
+- For: nothing extra to run.
 - Against: each task has an address on the internet, so its security group is what keeps unwanted traffic out.
 
 ### B. Private subnets and a NAT gateway
 
 - For: the tasks cannot be reached from the internet, whatever their security groups allow.
-- Against: 0.05 US dollars an hour, about £28 a month, plus a charge per GB. That is more than the database and the app's task together.
+- Against: one more resource to run, only to give the tasks a route to the internet.
 
 ### C. Private subnets and VPC endpoints
 
 - For: traffic to AWS services stays inside the AWS network.
-- Against: sign-in would not work. Authorisation code grants and the other OAuth 2.0 workflows that use the Cognito domain "are inaccessible through VPC endpoints" (Amazon Cognito Developer Guide, "Amazon Cognito user pools and AWS PrivateLink"). Most of the endpoints are also charged by the hour.
+- Against: sign-in would not work. Authorisation code grants and the other OAuth 2.0 workflows that use the Cognito domain "are inaccessible through VPC endpoints" (Amazon Cognito Developer Guide, "Amazon Cognito user pools and AWS PrivateLink").
 
 ## Decision
 

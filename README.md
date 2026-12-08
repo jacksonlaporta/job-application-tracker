@@ -2,28 +2,30 @@
 
 Track job applications in one place: which roles are saved, applied for, at interview or closed.
 
-> Status: updated on 1 December 2026. Checkpoints 1 and 2 are built. Each user signs in with Amazon Cognito, and sees and changes only their own applications.
+> Status: updated on 8 December 2026. Checkpoints 1 to 3 are built. Each user signs in with Amazon Cognito, and sees and changes only their own applications. The app can be deployed to AWS, where a release that fails its health check is rolled back automatically.
 
 ## Tech stack
 
 - Next.js with the App Router, React and TypeScript
 - Tailwind CSS
-- PostgreSQL 18, run locally with Docker Compose
+- PostgreSQL 18, run locally with Docker Compose, and on AWS with Amazon RDS
 - Prisma ORM 7 for data access and migrations
 - Jest for unit tests, and for integration tests against a PostgreSQL test database
-- Amazon Cognito for sign-in, with the user pool defined with AWS CDK in `infra/`
+- Amazon Cognito for sign-in
+- Docker and Amazon ECS, on AWS Fargate, to run the app on AWS
+- AWS CDK, which defines the AWS resources in `infra/`
 - Playwright for an end-to-end test of the main flow (planned)
 
 ## Roadmap
 
-The project is built in checkpoints. The later ones are an outline and may change.
+The project is built in checkpoints. The last one is an outline and may change.
 
-| Checkpoint | Scope                                                                                                                                | Status                               |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
-| 1          | Local application with Next.js and PostgreSQL: create applications, list them and change their stage                                 | Built, review on 17 November 2026    |
-| 2          | Accounts and permissions with Amazon Cognito: sign-in, sessions, and each user limited to their own applications                     | Built, review on 1 December 2026     |
-| 3          | Deployment and troubleshooting on AWS: Docker, AWS CDK, Amazon ECS, health checks, CloudWatch logs and rolling back a failed release | Planned                              |
-| 4          | Importing applications from a CSV file in the background with Amazon SQS, with retries that create no duplicates                     | Planned, if it fits the target roles |
+| Checkpoint | Scope                                                                                                                                | Status  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| 1          | Local application with Next.js and PostgreSQL: create applications, list them and change their stage                                 | Built   |
+| 2          | Accounts and permissions with Amazon Cognito: sign-in, sessions, and each user limited to their own applications                     | Built   |
+| 3          | Deployment and troubleshooting on AWS: Docker, AWS CDK, Amazon ECS, health checks, CloudWatch logs and rolling back a failed release | Built   |
+| 4          | Importing applications from a CSV file in the background with Amazon SQS, with retries that create no duplicates                     | Planned |
 
 ## Requirements
 
@@ -114,7 +116,7 @@ The AWS resources are defined in `infra/`, a separate AWS CDK app with its own d
 
    The managed login domain prefix, `job-tracker-app`, is set in `infra/bin/infra.ts`. Every AWS account in a Region shares the same set of prefixes, so if the deploy reports that the domain already exists, choose another prefix and deploy again.
 
-4. The deploy prints four outputs. Copy three of them into the `.env` file at the root of the repository:
+4. The deploy prints the stack's outputs. Copy three of them into the `.env` file at the root of the repository. The outputs whose names start with `PublishOutput` are for the other stacks:
 
    | Output            | Variable            |
    | ----------------- | ------------------- |
@@ -277,7 +279,7 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerMigration`   | The ECS cluster, and the task that applies the database migrations                  |
 | `JobTrackerService`     | The load balancer, and the ECS service that runs the app                            |
 
-In London (`eu-west-2`), `JobTrackerData` costs about £15 a month and `JobTrackerService` about £36, including VAT, even when nobody uses the app. The reasons behind this setup are in ADR 0011 and ADR 0013 to ADR 0024.
+The reasons behind this setup are in ADR 0011 and ADR 0013 to ADR 0024.
 
 ### Setting up the AWS resources
 
@@ -402,7 +404,12 @@ These steps are the same for the first version and for every later one. Both ima
    npx cdk deploy JobTrackerService --parameters JobTrackerService:ImageTag=$TAG
    ```
 
-   The command waits until the new version passes its health check. If it keeps failing, ECS goes back to the previous version, and the command ends with an error.
+   The command waits until the new version passes its health check. After three failed tasks, ECS goes back to the previous version, and the command ends with an error. To find out why, read the service events and then the app's logs:
+
+   ```bash
+   aws ecs describe-services --cluster tracker --services tracker --query "services[0].events[:20].[createdAt, message]" --output text
+   aws logs tail /tracker/app --since 1h
+   ```
 
 7. If the load balancer is new, as in the first release, point the app's address to it. Add a record at the DNS provider, or update the one that is there:
 
@@ -436,9 +443,9 @@ When it prints `deleted`, remove the `CNAME` records of the old address from the
 
 ### Removing the AWS resources
 
-Both options permanently delete the database, with all its data. Run the commands from `infra/`.
+Both options permanently delete the database, with all its data. Run the commands from `infra/`, after choosing the AWS CLI profile with `export AWS_PROFILE=<profile>`. Enter `y` when a command asks for confirmation.
 
-To stop most of the cost for a while, remove the app and the database, and keep the certificate and the images:
+To take the app down for a while, remove the app and the database. The certificate, the images and the Cognito client secret stay:
 
 ```bash
 npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
@@ -453,11 +460,17 @@ npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerI
 aws secretsmanager delete-secret --secret-id job-tracker/cognito --force-delete-without-recovery
 ```
 
-Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. Three things stay:
+Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. To check that the stacks are gone, list the ones that are left:
+
+```bash
+aws cloudformation describe-stacks --query "Stacks[?starts_with(StackName, 'JobTracker')].StackName" --output text
+```
+
+It prints only `JobTrackerAuth`. Three things stay:
 
 - `JobTrackerAuth`, because signing in locally uses it. `npx cdk destroy JobTrackerAuth` removes it, with every account in the user pool.
 - The `CDKToolkit` stack, created by `cdk bootstrap`, because other CDK apps in the AWS account may use it.
-- A small CloudWatch log group whose name starts with `/aws/lambda/JobTrackerData`, from a function that CDK adds to the network.
+- A small CloudWatch log group whose name starts with `/aws/lambda/JobTrackerData`, from a function that CDK adds to the network. There is one for each time the network was created.
 
 ## Verification commands
 
@@ -483,14 +496,14 @@ Each test empties the tables before it runs. Jest runs them with Node's `--exper
 
 ## Two-account demo
 
-Two browser profiles keep two separate sets of cookies, so two accounts can be signed in at once. A private window works as the second profile.
+The demo works locally and on the deployed app. Two browser profiles keep two separate sets of cookies, so two accounts can be signed in at once. A private window works as the second profile.
 
-1. In the first profile, open http://localhost:3000 and choose "Sign in". On the Cognito page, choose "Sign up", register account A with an email address you can read, and enter the code sent to it. The tracker shows "Signed in as" with account A's email.
+1. In the first profile, open the app, at http://localhost:3000 or at its deployed address, and choose "Sign in". On the Cognito page, choose "Sign up", register account A with an email address you can read, and enter the code sent to it. The tracker shows "Signed in as" with account A's email.
 2. In the second profile, do the same for account B, with a different email address.
 3. Account A creates an application. Account B creates a different one.
 4. Refresh both profiles. Each list shows only that account's application.
 5. Each account changes the stage of its own application and refreshes. The new stage is kept.
-6. In pgAdmin, the `users` table has two rows, and the `user_id` of each application matches the account that created it.
+6. Only locally, because the deployed database cannot be reached from outside AWS: in pgAdmin, the `users` table has two rows, and the `user_id` of each application matches the account that created it.
 7. In the first profile, choose "Sign out". The page shows the prompt to sign in, and a refresh keeps it signed out. Choosing "Sign in" again shows the Cognito sign-in page, because signing out also ended the Cognito session.
 
 ## Development workflow

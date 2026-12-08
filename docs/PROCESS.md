@@ -216,3 +216,33 @@ The same three tools as in Checkpoint 1.
 - Infrastructure and sign-in. Claude wrote the AWS CDK stack for the Cognito user pool, and I reviewed it and deployed it. For the sign-in route and its callback it gave me examples from the list of books, and I adapted them. The automatic review found a real mistake there: the two routes used different names for the same cookie, so no sign-in could have worked. Claude's first plan for this checkpoint left out two requirements, because the chat had lost that part of the conversation. I pasted the requirements again and the plan changed: the tokens are kept and renewed with the refresh token, and the user pool is defined with CDK. The Checkpoint 2 brief then replaced the first of the two: the app keeps its own session in the database, and the Cognito tokens are not kept.
 - The answers under "Before coding". Claude walked me through the callback, and I wrote the four answers. It reviewed them three times, explaining each time what was missing or wrong, and I rewrote them. Claude then polished the last version in my style, adding the points I had still missed: what the cookie holds, the single database operation and the same "not found" result for another user's record, and how I verify the treatment of the Checkpoint 1 rows.
 - Decisions. Claude set out the options and trade-offs of the five decisions in the plan. I chose a `users` table and a reset of the local database, and took its recommendation for the other three: a hash of the session identifier, a session of seven days, and sign-out through a Server Action. Claude drafted the decision records 0006 to 0010 for me to review.
+
+# Process notes: Checkpoint 3
+
+## The failed release
+
+I released a version that fails its health check on purpose, to check that ECS goes back to the previous version by itself.
+
+| Release | Image tag |
+| --- | --- |
+| Before the failed release | `7201b7f` |
+| The failed release | `1fd815a` |
+| After the rollback | `7201b7f` |
+
+### What failed
+
+In `1fd815a`, `/health` always answers 503. The containers started, but none of them passed the load balancer's health check. After three failed tasks, the ECS deployment circuit breaker stopped the release and rolled it back, about eight minutes after it had started.
+
+### Which signal helped to diagnose it
+
+The ECS service events. Each of the three tasks was marked unhealthy with `Health checks failed with these codes: [503]`. A 503 means that the app was running and reachable, so the problem was in its answer, not in the network or the container start. The `server.check.failed` line in CloudWatch Logs gave the cause.
+
+Two other messages were misleading. ECS also reported `tasks failed to start`, although the tasks had started. The containers ended with exit code 143, which looks like a crash but means that ECS had stopped them.
+
+### How I verified the recovery
+
+- The ECS console showed "Rollback successful", and the running task used `7201b7f`.
+- `/health` answered 200 at the deployed address.
+- After signing in, the application I had created before the failed release was still there.
+
+The app stayed available throughout. ECS keeps the old task until a new one is healthy, so the `7201b7f` task never stopped, and the load balancer recorded no 5XX responses to visitors.
