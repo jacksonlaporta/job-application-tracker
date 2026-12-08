@@ -129,14 +129,14 @@ The AWS resources are defined in `infra/`, a separate AWS CDK app with its own d
    aws cognito-idp describe-user-pool-client --user-pool-id <UserPoolId> --client-id <ClientId> --query UserPoolClient.ClientSecret --output text --profile <profile>
    ```
 
-The stack registers these addresses with the app client, built from `appUrl` in `infra/bin/infra.ts`:
+The stack registers these URLs with the app client, and the same two for the deployed app, which start with `https://` and `APP_DOMAIN`:
 
-| Address                               | Purpose                                                    |
+| URL                                   | Purpose                                                    |
 | ------------------------------------- | ---------------------------------------------------------- |
 | `http://localhost:3000/auth/callback` | Callback URL: where Cognito sends the browser after sign-in |
 | `http://localhost:3000/`              | Sign-out URL: where Cognito sends the browser after sign-out |
 
-Cognito accepts only an exact match, so `APP_URL` must be `http://localhost:3000`, with no slash at the end. Cognito allows `http` only for `localhost`. To run the app at another address, change `appUrl` and deploy again.
+Cognito accepts only an exact match, so when the app runs locally, `APP_URL` must be `http://localhost:3000`, with no slash at the end. Cognito allows `http` only for `localhost`. To run the app at another address, add it to `appUrls` in `infra/bin/infra.ts` and deploy again.
 
 ### Environment variables
 
@@ -266,7 +266,7 @@ The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. 
 
 ## Deploying to AWS
 
-These steps create what the app needs before it can run on AWS. The service that runs the app is not part of them yet.
+The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. These CDK stacks create it:
 
 | Stack                   | What it creates                                                                     |
 | ----------------------- | ----------------------------------------------------------------------------------- |
@@ -274,12 +274,14 @@ These steps create what the app needs before it can run on AWS. The service that
 | `JobTrackerCertificate` | The HTTPS certificate for the app's address                                         |
 | `JobTrackerImages`      | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images |
 | `JobTrackerData`        | The network, and the PostgreSQL database on Amazon RDS                              |
+| `JobTrackerMigration`   | The ECS cluster, and the task that applies the database migrations                  |
+| `JobTrackerService`     | The load balancer, and the ECS service that runs the app                            |
 
-`JobTrackerData` costs about £15 a month in London (`eu-west-2`), including VAT, even when nothing uses it. The reasons behind this setup are in ADR 0011, ADR 0015 and ADR 0019 to ADR 0023.
+In London (`eu-west-2`), `JobTrackerData` costs about £15 a month and `JobTrackerService` about £36, including VAT, even when nobody uses the app. The reasons behind this setup are in ADR 0011 and ADR 0013 to ADR 0024.
 
 ### Setting up the AWS resources
 
-Follow [Setting up Cognito](#setting-up-cognito) first. It prepares `infra/` and the AWS account. Then, in each terminal you use, go to `infra/` and choose the AWS CLI profile. Its Region is where everything is created:
+These steps are needed once. Follow [Setting up Cognito](#setting-up-cognito) first. It prepares `infra/` and the AWS account. Then, in each terminal you use, go to `infra/` and choose the AWS CLI profile. Its Region is where everything is created:
 
 ```bash
 cd infra
@@ -338,34 +340,120 @@ export AWS_PROFILE=<profile>
    ```bash
    POOL=$(aws cloudformation describe-stacks --stack-name JobTrackerAuth --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)
    CLIENT=$(aws cloudformation describe-stacks --stack-name JobTrackerAuth --query "Stacks[0].Outputs[?OutputKey=='ClientId'].OutputValue" --output text)
-   aws secretsmanager create-secret --name job-tracker/cognito-client-secret --secret-string "$(aws cognito-idp describe-user-pool-client --user-pool-id $POOL --client-id $CLIENT --query UserPoolClient.ClientSecret --output text)" --query Name --output text
+   aws secretsmanager create-secret --name job-tracker/cognito --secret-string "$(aws cognito-idp describe-user-pool-client --user-pool-id $POOL --client-id $CLIENT --query UserPoolClient.ClientSecret --output text)" --query Name --output text
    ```
 
-   It prints `job-tracker/cognito-client-secret`.
+   It prints `job-tracker/cognito`.
+
+### Releasing a version
+
+These steps are the same for the first version and for every later one. Both images are built from `main` and tagged with its latest commit. In a new terminal, choose the AWS CLI profile again with `export AWS_PROFILE=<profile>`, and start from the root of the repository.
+
+1. Update `main`:
+
+   ```bash
+   git switch main
+   git pull
+   git status --short
+   ```
+
+   The last command must print nothing. Otherwise the images would hold changes that their tag does not name.
+
+2. Build both images:
+
+   ```bash
+   TAG=$(git rev-parse --short HEAD)
+   docker build --platform linux/arm64 --target migrate -t tracker-migrate:$TAG .
+   docker build --platform linux/arm64 -t tracker:$TAG .
+   ```
+
+3. Push them to Amazon ECR:
+
+   ```bash
+   REGISTRY=$(aws ecr describe-repositories --repository-names tracker --query "repositories[0].repositoryUri" --output text | cut -d / -f 1)
+   aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+   for IMAGE in tracker tracker-migrate; do
+     docker tag $IMAGE:$TAG $REGISTRY/$IMAGE:$TAG
+     docker push $REGISTRY/$IMAGE:$TAG
+   done
+   ```
+
+4. Deploy the migration task. Enter `y` if the command asks for approval:
+
+   ```bash
+   cd infra
+   npx cdk deploy JobTrackerMigration --parameters JobTrackerMigration:ImageTag=$TAG
+   ```
+
+5. Run the migrations, and wait for them to finish:
+
+   ```bash
+   NETWORK=$(aws cloudformation describe-stacks --stack-name JobTrackerMigration --query "Stacks[0].Outputs[?OutputKey=='NetworkConfiguration'].OutputValue" --output text)
+   TASK=$(aws ecs run-task --cluster tracker --task-definition tracker-migrate --launch-type FARGATE --network-configuration "$NETWORK" --query "tasks[0].taskArn" --output text)
+   aws ecs wait tasks-stopped --cluster tracker --tasks $TASK
+   aws ecs describe-tasks --cluster tracker --tasks $TASK --query "tasks[0].[containers[0].exitCode, stoppedReason]" --output text
+   ```
+
+   The result must start with `0`. If it does not, stop here: the version already running is not affected. `aws logs tail /tracker/migrate --since 1h` shows what happened.
+
+6. Deploy the app. Enter `y` if the command asks for approval:
+
+   ```bash
+   npx cdk deploy JobTrackerService --parameters JobTrackerService:ImageTag=$TAG
+   ```
+
+   The command waits until the new version passes its health check. If it keeps failing, ECS goes back to the previous version, and the command ends with an error.
+
+7. If the load balancer is new, as in the first release, point the app's address to it. Add a record at the DNS provider, or update the one that is there:
+
+   | Field  | What to enter                                                         |
+   | ------ | --------------------------------------------------------------------- |
+   | Type   | `CNAME`                                                               |
+   | Name   | The subdomain, such as `jobs`                                         |
+   | Target | The `LoadBalancerDnsName` output, printed at the end of the last step |
+
+8. Check that the app answers, and which version is running:
+
+   ```bash
+   (source ./.env; curl -s -o /dev/null -w "%{http_code}\n" "https://$APP_DOMAIN/health")
+   aws ecs describe-task-definition --task-definition "$(aws ecs describe-services --cluster tracker --services tracker --query "services[0].taskDefinition" --output text)" --query "taskDefinition.containerDefinitions[0].image" --output text
+   ```
+
+   The first command prints `200`. The second prints the image, which ends with the tag of this release.
+
+The app's logs are in CloudWatch. `aws logs tail /tracker/app --follow` shows them as they arrive.
 
 ### Changing a wrong address
 
-A certificate is valid only for the address it was requested for. To correct the address, stop the deploy with `Ctrl+C` if it is still waiting, and delete the stack:
+A certificate is valid only for the address it was requested for. If `JobTrackerService` is deployed, remove it first with `npx cdk destroy JobTrackerService`, because it uses the certificate. If the certificate is still being deployed, stop the command with `Ctrl+C`. Then delete the stack:
 
 ```bash
 aws cloudformation delete-stack --stack-name JobTrackerCertificate
 aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate && echo "deleted"
 ```
 
-When it prints `deleted`, remove the old `CNAME` record from the DNS provider if you added it, and start again from step 1.
+When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again, and release the app again if you removed it.
 
 ### Removing the AWS resources
 
-This permanently deletes the database with all its data, and every image:
+Both options permanently delete the database, with all its data. Run the commands from `infra/`.
+
+To stop most of the cost for a while, remove the app and the database, and keep the certificate and the images:
 
 ```bash
-npx cdk destroy JobTrackerData JobTrackerImages JobTrackerCertificate
-aws secretsmanager delete-secret --secret-id job-tracker/cognito-client-secret --force-delete-without-recovery
+npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
 ```
 
-Then remove the certificate's `CNAME` record from the DNS provider.
+Then remove the subdomain's `CNAME` record from the DNS provider, because the load balancer it points to no longer exists. To bring the app back, [release a version](#releasing-a-version): the missing stacks are created again.
 
-Three things stay:
+To remove everything:
+
+```bash
+npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerImages JobTrackerCertificate
+aws secretsmanager delete-secret --secret-id job-tracker/cognito --force-delete-without-recovery
+```
+
+Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. Three things stay:
 
 - `JobTrackerAuth`, because signing in locally uses it. `npx cdk destroy JobTrackerAuth` removes it, with every account in the user pool.
 - The `CDKToolkit` stack, created by `cdk bootstrap`, because other CDK apps in the AWS account may use it.
@@ -437,7 +525,7 @@ Two browser profiles keep two separate sets of cookies, so two accounts can be s
 | `app/health/`           | The health check, `GET /health`: answers 200 while the server runs, without querying the database               |
 | `app/generated/prisma/` | The Prisma client, generated by `npm ci`. Not committed                                                         |
 | `prisma/`               | The database schema and the migrations                                                                          |
-| `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool, the certificate, the image repositories, the network and the database |
+| `infra/`                | A separate AWS CDK app, with its own dependencies: everything the app uses on AWS                               |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
 | `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |

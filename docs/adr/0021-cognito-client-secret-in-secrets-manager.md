@@ -28,10 +28,11 @@ CDK can read the client secret and store it in a secret that it creates.
 Option A.
 
 - One AWS CLI command reads the value from Cognito and creates the secret, without printing the value.
-- The task definition of the app refers to the secret by name.
+- The secret is named `job-tracker/cognito`, and the task definition of the app refers to it by that name.
 
 ## Consequences
 
+- The name must not end with a hyphen and six characters, as `-secret` does. Secrets Manager adds an ending of that form to every secret's ARN, so it takes such a name for a complete ARN and does not find the secret (AWS Secrets Manager API Reference, "CreateSecret").
 - The secret must exist before the service is deployed, or the app's tasks cannot start.
 - If the app client is replaced, the secret is updated by hand. ECS reads it when a task starts, so the service then needs a new deployment.
 - `cdk destroy` does not remove the secret. The cleanup deletes it with a command of its own.
