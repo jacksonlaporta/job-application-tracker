@@ -30,7 +30,8 @@ The project is built in checkpoints. The later ones are an outline and may chang
 - Node.js 24. The exact version is in `.nvmrc`
 - npm
 - Docker, to run PostgreSQL and to build the production image
-- An AWS account and the AWS CLI version 2, to deploy the Cognito user pool
+- An AWS account and the AWS CLI version 2, to deploy the Cognito user pool and the other AWS resources
+- A domain whose DNS records you can change, only to deploy the app to AWS
 
 ## Getting started from a fresh clone
 
@@ -86,7 +87,7 @@ For a database with real data, the treatment would be different: add the owner a
 
 ### Setting up Cognito
 
-The user pool is a separate AWS CDK app in `infra/`, with its own dependencies. It creates:
+The AWS resources are defined in `infra/`, a separate AWS CDK app with its own dependencies. Running the app locally needs only one of its stacks, `JobTrackerAuth`, which creates:
 
 - a user pool where people sign up with an email address, confirmed with a code sent by email;
 - an app client with a client secret, using the authorisation code flow;
@@ -94,27 +95,35 @@ The user pool is a separate AWS CDK app in `infra/`, with its own dependencies. 
 
 1. Sign in to the AWS CLI with a profile that can deploy CloudFormation stacks.
 
-2. Deploy the stack. `cdk bootstrap` is needed once for each account and Region:
+2. Install the dependencies of `infra/` and create `infra/.env`:
 
    ```bash
    cd infra
    npm ci
+   cp .env.example .env
+   ```
+
+   The file holds `APP_DOMAIN`, the address of the deployed app, without `https://`. Every `cdk` command stops if it is missing. To run the app locally, leave the example address as it is.
+
+3. Deploy the stack, from the same folder. `cdk bootstrap` is needed once for each account and Region:
+
+   ```bash
    npx cdk bootstrap --profile <profile>
-   npx cdk deploy --profile <profile>
+   npx cdk deploy JobTrackerAuth --profile <profile>
    ```
 
    The managed login domain prefix, `job-tracker-app`, is set in `infra/bin/infra.ts`. Every AWS account in a Region shares the same set of prefixes, so if the deploy reports that the domain already exists, choose another prefix and deploy again.
 
-3. The deploy prints four outputs. Copy three of them into `.env`:
+4. The deploy prints four outputs. Copy three of them into the `.env` file at the root of the repository:
 
    | Output            | Variable            |
    | ----------------- | ------------------- |
    | `Issuer`          | `COGNITO_ISSUER`    |
    | `ManagedLoginUrl` | `COGNITO_DOMAIN`    |
    | `ClientId`        | `COGNITO_CLIENT_ID` |
-   | `UserPoolId`      | Used in step 4 only |
+   | `UserPoolId`      | Used in step 5 only |
 
-4. The client secret is not a stack output. Read it with the AWS CLI and paste it into `.env` as `COGNITO_CLIENT_SECRET`. Do not commit it or paste it anywhere else:
+5. The client secret is not a stack output. Read it with the AWS CLI and paste it into the same file as `COGNITO_CLIENT_SECRET`. Do not commit it or paste it anywhere else:
 
    ```bash
    aws cognito-idp describe-user-pool-client --user-pool-id <UserPoolId> --client-id <ClientId> --query UserPoolClient.ClientSecret --output text --profile <profile>
@@ -255,6 +264,113 @@ Both images are tagged with the short hash of the Git commit they were built fro
 
 The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. Chrome and Firefox accept `Secure` cookies on `http://localhost`.
 
+## Deploying to AWS
+
+These steps create what the app needs before it can run on AWS. The service that runs the app is not part of them yet.
+
+| Stack                   | What it creates                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `JobTrackerAuth`        | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
+| `JobTrackerCertificate` | The HTTPS certificate for the app's address                                         |
+| `JobTrackerImages`      | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images |
+| `JobTrackerData`        | The network, and the PostgreSQL database on Amazon RDS                              |
+
+`JobTrackerData` costs about £15 a month in London (`eu-west-2`), including VAT, even when nothing uses it. The reasons behind this setup are in ADR 0011, ADR 0015 and ADR 0019 to ADR 0023.
+
+### Setting up the AWS resources
+
+Follow [Setting up Cognito](#setting-up-cognito) first. It prepares `infra/` and the AWS account. Then, in each terminal you use, go to `infra/` and choose the AWS CLI profile. Its Region is where everything is created:
+
+```bash
+cd infra
+export AWS_PROFILE=<profile>
+```
+
+1. Choose the app's address, a subdomain such as `jobs.example.com`. Set it as `APP_DOMAIN` in `infra/.env`, without `https://`. Git ignores that file.
+
+2. Check the address, and whether Amazon may issue a certificate for it. A domain's `CAA` records list the authorities that may:
+
+   ```bash
+   (source ./.env; echo "Address: $APP_DOMAIN"; dig +short CAA "$APP_DOMAIN"; dig +short CAA "${APP_DOMAIN#*.}"; echo "done")
+   ```
+
+   If nothing is printed between the address and `done`, there are no `CAA` records, and nothing to do. If there are records but none names `amazon.com`, add `0 issue "amazon.com"` to the main domain at the DNS provider, and keep the others.
+
+3. Deploy the certificate:
+
+   ```bash
+   npx cdk deploy JobTrackerCertificate
+   ```
+
+   The command waits until a DNS record proves that you control the address. Leave it running. After about a minute, ask for the record in a second terminal:
+
+   ```bash
+   CERTIFICATE=$(aws cloudformation describe-stack-resources --stack-name JobTrackerCertificate --query "StackResources[?ResourceType=='AWS::CertificateManager::Certificate'].PhysicalResourceId" --output text)
+   aws acm describe-certificate --certificate-arn $CERTIFICATE --query "Certificate.DomainValidationOptions[0].ResourceRecord" --output table
+   ```
+
+   Add it at the DNS provider:
+
+   | Field  | What to enter                                                                                                     |
+   | ------ | ----------------------------------------------------------------------------------------------------------------- |
+   | Type   | `CNAME`                                                                                                           |
+   | Name   | The `Name`. Most providers add the main domain themselves, so `_abc.jobs.example.com.` is entered as `_abc.jobs` |
+   | Target | The `Value`. If the provider refuses the dot at the end, leave it out                                             |
+
+   The first terminal ends with `✅  JobTrackerCertificate`, usually within half an hour. Keep the record afterwards: AWS needs it to renew the certificate.
+
+4. Deploy the image repositories and the database. Enter `y` if the command asks for approval:
+
+   ```bash
+   npx cdk deploy JobTrackerImages JobTrackerData
+   ```
+
+   Then check the database:
+
+   ```bash
+   aws rds describe-db-instances --query "DBInstances[?DBName=='tracker'].{Status:DBInstanceStatus,Class:DBInstanceClass,Version:EngineVersion,StorageGB:AllocatedStorage,StorageType:StorageType,Encrypted:StorageEncrypted,Public:PubliclyAccessible}" --output table
+   ```
+
+   It shows `available`, `db.t4g.micro`, a version that starts with 18, 20 GB of `gp3` storage, `True` for `Encrypted` and `False` for `Public`.
+
+5. Copy the Cognito client secret to AWS Secrets Manager. The value is not printed:
+
+   ```bash
+   POOL=$(aws cloudformation describe-stacks --stack-name JobTrackerAuth --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)
+   CLIENT=$(aws cloudformation describe-stacks --stack-name JobTrackerAuth --query "Stacks[0].Outputs[?OutputKey=='ClientId'].OutputValue" --output text)
+   aws secretsmanager create-secret --name job-tracker/cognito-client-secret --secret-string "$(aws cognito-idp describe-user-pool-client --user-pool-id $POOL --client-id $CLIENT --query UserPoolClient.ClientSecret --output text)" --query Name --output text
+   ```
+
+   It prints `job-tracker/cognito-client-secret`.
+
+### Changing a wrong address
+
+A certificate is valid only for the address it was requested for. To correct the address, stop the deploy with `Ctrl+C` if it is still waiting, and delete the stack:
+
+```bash
+aws cloudformation delete-stack --stack-name JobTrackerCertificate
+aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate && echo "deleted"
+```
+
+When it prints `deleted`, remove the old `CNAME` record from the DNS provider if you added it, and start again from step 1.
+
+### Removing the AWS resources
+
+This permanently deletes the database with all its data, and every image:
+
+```bash
+npx cdk destroy JobTrackerData JobTrackerImages JobTrackerCertificate
+aws secretsmanager delete-secret --secret-id job-tracker/cognito-client-secret --force-delete-without-recovery
+```
+
+Then remove the certificate's `CNAME` record from the DNS provider.
+
+Three things stay:
+
+- `JobTrackerAuth`, because signing in locally uses it. `npx cdk destroy JobTrackerAuth` removes it, with every account in the user pool.
+- The `CDKToolkit` stack, created by `cdk bootstrap`, because other CDK apps in the AWS account may use it.
+- A small CloudWatch log group whose name starts with `/aws/lambda/JobTrackerData`, from a function that CDK adds to the network.
+
 ## Verification commands
 
 | Purpose                               | Command                    |
@@ -321,7 +437,7 @@ Two browser profiles keep two separate sets of cookies, so two accounts can be s
 | `app/health/`           | The health check, `GET /health`: answers 200 while the server runs, without querying the database               |
 | `app/generated/prisma/` | The Prisma client, generated by `npm ci`. Not committed                                                         |
 | `prisma/`               | The database schema and the migrations                                                                          |
-| `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool                                        |
+| `infra/`                | A separate AWS CDK app, with its own dependencies: the Cognito user pool, the certificate, the image repositories, the network and the database |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
 | `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |
