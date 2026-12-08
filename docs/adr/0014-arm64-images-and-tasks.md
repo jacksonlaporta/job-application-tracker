@@ -7,19 +7,17 @@
 
 The app runs on AWS Fargate, which offers two processor architectures: x86 and ARM64 (AWS Graviton). An image runs only on the architecture it was built for. Images are built on an Apple silicon Mac, whose processor is ARM64.
 
-In `eu-west-2`, Fargate on ARM64 costs about 20% less per vCPU-hour and per GB-hour than on x86 (AWS Price List API, `AmazonECS` offer file for `eu-west-2`, 5 December 2026).
-
 ## Options
 
 ### A. ARM64
 
-- For: about 20% cheaper on Fargate. `docker build` on the Mac produces ARM64 images natively, with no emulation.
+- For: `docker build` on the Mac produces ARM64 images natively, with no emulation.
 - Against: building on an x86 machine, such as a standard GitHub Actions runner, would need emulation or an ARM runner.
 
 ### B. x86
 
 - For: the default architecture of most build machines.
-- Against: the full x86 price, and every build on the Mac runs under emulation (`--platform linux/amd64`), which is slower.
+- Against: every build on the Mac runs under emulation (`--platform linux/amd64`), which is slower.
 
 ## Decision
 
