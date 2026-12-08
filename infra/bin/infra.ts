@@ -4,6 +4,8 @@ import { AuthStack } from "../lib/auth-stack";
 import { CertificateStack } from "../lib/certificate-stack";
 import { DataStack } from "../lib/data-stack";
 import { ImagesStack } from "../lib/images-stack";
+import { MigrationStack } from "../lib/migration-stack";
+import { ServiceStack } from "../lib/service-stack";
 
 const appDomain = process.env.APP_DOMAIN;
 
@@ -13,6 +15,8 @@ if (!appDomain) {
   );
 }
 
+const appUrl = `https://${appDomain}`;
+
 const app = new cdk.App();
 
 const env = {
@@ -20,14 +24,37 @@ const env = {
   region: process.env.CDK_DEFAULT_REGION,
 };
 
-new AuthStack(app, "JobTrackerAuth", {
+const auth = new AuthStack(app, "JobTrackerAuth", {
   env,
   domainPrefix: "job-tracker-app",
-  appUrl: "http://localhost:3000",
+  appUrls: ["http://localhost:3000", appUrl],
 });
 
-new CertificateStack(app, "JobTrackerCertificate", { env, appDomain });
+const { certificate } = new CertificateStack(app, "JobTrackerCertificate", {
+  env,
+  appDomain,
+});
 
-new ImagesStack(app, "JobTrackerImages", { env });
+const images = new ImagesStack(app, "JobTrackerImages", { env });
 
-new DataStack(app, "JobTrackerData", { env });
+const { vpc, database } = new DataStack(app, "JobTrackerData", { env });
+
+const { cluster } = new MigrationStack(app, "JobTrackerMigration", {
+  env,
+  vpc,
+  database,
+  repository: images.migrateRepository,
+});
+
+new ServiceStack(app, "JobTrackerService", {
+  env,
+  appUrl,
+  vpc,
+  cluster,
+  database,
+  repository: images.appRepository,
+  certificate,
+  cognitoIssuer: auth.issuer,
+  cognitoDomain: auth.managedLoginUrl,
+  cognitoClientId: auth.clientId,
+});

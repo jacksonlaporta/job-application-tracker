@@ -4,10 +4,14 @@ import { Construct } from "constructs";
 
 export interface AuthStackProps extends cdk.StackProps {
   readonly domainPrefix: string;
-  readonly appUrl: string;
+  readonly appUrls: string[];
 }
 
 export class AuthStack extends cdk.Stack {
+  readonly issuer: string;
+  readonly managedLoginUrl: string;
+  readonly clientId: string;
+
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
 
@@ -32,8 +36,8 @@ export class AuthStack extends cdk.Stack {
       oAuth: {
         flows: { authorizationCodeGrant: true },
         scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL],
-        callbackUrls: [`${props.appUrl}/auth/callback`],
-        logoutUrls: [`${props.appUrl}/`],
+        callbackUrls: props.appUrls.map((url) => `${url}/auth/callback`),
+        logoutUrls: props.appUrls.map((url) => `${url}/`),
       },
       supportedIdentityProviders: [
         cognito.UserPoolClientIdentityProvider.COGNITO,
@@ -61,13 +65,13 @@ export class AuthStack extends cdk.Stack {
     );
     style.node.addDependency(domain);
 
-    new cdk.CfnOutput(this, "Issuer", {
-      value: `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`,
-    });
-    new cdk.CfnOutput(this, "ManagedLoginUrl", { value: domain.baseUrl() });
+    this.issuer = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
+    this.managedLoginUrl = domain.baseUrl();
+    this.clientId = appClient.userPoolClientId;
+
+    new cdk.CfnOutput(this, "Issuer", { value: this.issuer });
+    new cdk.CfnOutput(this, "ManagedLoginUrl", { value: this.managedLoginUrl });
     new cdk.CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
-    new cdk.CfnOutput(this, "ClientId", {
-      value: appClient.userPoolClientId,
-    });
+    new cdk.CfnOutput(this, "ClientId", { value: this.clientId });
   }
 }
