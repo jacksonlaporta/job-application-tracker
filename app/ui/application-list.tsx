@@ -6,18 +6,23 @@ export async function ApplicationList({ userId }: { userId: number }) {
 
     if (applications.length === 0) {
         return (
-            <p className="text-gray-700">
+            <p className="mt-4 border border-rule/40 bg-sheet px-5 py-6 text-graphite">
                 No applications yet. Add the first one with the form above.
             </p>
         );
     }
 
     return (
-        <ul className="space-y-3">
+        <ul className="mt-4 divide-y divide-rule/30 border border-rule/40 bg-sheet">
             {applications.map((application) => (
-                <li key={application.id} className="rounded-lg border border-gray-300 p-4">
-                    <p className="font-semibold">{application.title}</p>
-                    <p className="text-sm text-green-500">{application.company}</p>
+                <li
+                    key={application.id}
+                    className="grid gap-3 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-6"
+                >
+                    <div className="min-w-0">
+                        <p className="font-semibold wrap-break-word">{application.title}</p>
+                        <p className="text-sm text-graphite wrap-break-word">{application.company}</p>
+                    </div>
                     <ApplicationStageForm id={application.id} stage={application.stage} />
                 </li>
             ))}
