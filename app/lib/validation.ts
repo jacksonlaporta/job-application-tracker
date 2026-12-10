@@ -1,3 +1,5 @@
+import { parseHttpUrl } from "./http-url";
+
 export type NewApplication = {
   title: string;
   company: string;
@@ -29,19 +31,6 @@ function cleanText(value: unknown): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-function isHttpUrl(input: string) {
-  const ALLOWED = new Set(["http:", "https:"]);
-  let url;
-
-  try {
-    url = new URL(input);
-  } catch {
-    return false;
-  }
-
-  return ALLOWED.has(url.protocol);
-}
-
 export function validateApplicationInput(
   raw: RawApplicationInput,
 ): ApplicationInputResult {
@@ -60,8 +49,10 @@ export function validateApplicationInput(
   }
 
   if (urlText !== null) {
-    if (isHttpUrl(urlText)) {
-      url = new URL(urlText).href;
+    const parsed = parseHttpUrl(urlText);
+
+    if (parsed) {
+      url = parsed.href;
     } else {
       errors.url =
         "Enter a URL that starts with http:// or https://, such as https://example.com/jobs/123";

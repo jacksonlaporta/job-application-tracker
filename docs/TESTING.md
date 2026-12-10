@@ -141,6 +141,15 @@ In `app/lib/application-id.test.ts`. The delete sends only the id, from a hidden
 - rejects the id %p, with `it.each`, for `abc`, `1.5`, `-3`, an empty value, ` 12` with a leading space, and `1e3`
 - rejects %p, which is not text, with `it.each`, for the number 12, `null` and `undefined`
 
+## Unit tests: http and https addresses
+
+In `app/lib/http-url.test.ts`. `parseHttpUrl`, in `app/lib/http-url.ts`, is used twice: by the create validation, before a URL is saved, and by the list, before a saved URL becomes a link. The second check covers a value written to the database by another route, such as pgAdmin.
+
+- accepts an https and an http address, with `it.each`
+- gives the host name of the address, which the list shows as the link's text
+- rejects `javascript:`, `data:`, `ftp:` and `mailto:` addresses, with `it.each`
+- rejects text that is not a full address, with `it.each`, for `example.com/jobs`, `not a url` and an empty value
+
 ## Integration tests
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
@@ -209,7 +218,7 @@ How to reach the cases that the interface does not offer:
 - "Sign in or create an account" opens the Cognito sign-in page. After sign-in, `/` shows the tracker, with "Signed in as" and the account's email in the header.
 - "Sign out" returns to `/`, which shows the landing page.
 - The browser tab shows "Job Application Tracker" in both views.
-- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", then for each application its stage list, "Update" and "Delete", then the footer links.
+- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", then for each application its link, when it has one, its stage list, "Update" and "Delete", then the footer links.
 - The Accessibility panel shows one `h1` in each view, and the landmarks `banner`, `main` and `contentinfo`. On the landing page, the preview is a table with the caption "Sample applications. The companies are invented.". Each row is headed by a job title and a company, and has "Current stage" under exactly one stage.
 - At 360 px wide in the device toolbar, and at 200% zoom in a desktop window, nothing scrolls sideways in either view. At 360 px, the preview's stage columns show the numbers 1 to 4, and the stage names are listed above the table.
 - With `prefers-color-scheme: dark` emulated in the Rendering panel, both views use the dark colours, all the text stays readable, and the stage lists open in dark colours too.
@@ -220,4 +229,7 @@ How to reach the cases that the interface does not offer:
 - Keyboard and delete: Tab to a "Delete" button and press Enter, then choose "OK". The message "Deleted" followed by the job title and company appears above the list, with the focus on it and a visible outline. The next Tab reaches the stage list of the first application left.
 - A delete sent before the page is interactive: in the Network panel, set the throttling to "Slow 4G" and reload. Choose "Delete" as soon as the list appears. The dialog still appears before anything is deleted.
 - In the Accessibility panel, each "Delete" button is named with its application, such as "Delete Data analyst at Brackenfield Rail".
+- An application saved with a URL shows the address's host name under the company, as a link. An arrow after the host name shows that the link opens in a new tab, and it does: the tracker stays open in the first tab. In the Accessibility panel its name is the host name followed by "job posting for", the job title, the company and "opens in a new tab". An application saved without a URL shows no link.
+- A URL that is not http or https, set in pgAdmin, such as `javascript:alert(1)`: after a refresh, that application shows no link.
+- A long host name wraps onto a second line at 360 px, and nothing scrolls sideways.
 - The GitHub and LinkedIn icons in the footer are black in the light theme and white in the dark theme. In the Accessibility panel they are links named "GitHub" and "LinkedIn". In the Network panel, only the LinkedIn logo for the current theme is downloaded.
