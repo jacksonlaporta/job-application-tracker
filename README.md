@@ -510,7 +510,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 
 - `main` is protected: every change goes through a pull request.
 - The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration tests against a PostgreSQL database that the workflow starts.
-- Each pull request is reviewed automatically by Claude Code, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
+- Each pull request is reviewed automatically by Claude Code once, when it is opened, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
 - Pull requests are squash merged, and their branches are deleted automatically.
 
 ## How it works
