@@ -1,40 +1,52 @@
 import { Suspense } from "react";
 import { ApplicationList } from "./application-list";
 import ApplicationForm from "./application-form";
-import { readSession } from "../lib/session";
+import SiteFooter from "./site-footer";
+import SiteHeader from "./site-header";
 import { signOut } from "../lib/auth-actions";
+import type { readSession } from "../lib/session";
 
-export default async function Tracker() {
-    const session = await readSession();
+type Session = NonNullable<Awaited<ReturnType<typeof readSession>>>;
 
-    if (!session) {
-        return (
-            <p>
-                You need to sign in to see the applications.{" "}
-                <a href="/auth/sign-in" className="underline">Sign in</a>
-            </p>
-        );
-    }
-
+export default function Tracker({ session }: { session: Session }) {
     return (
         <>
-            <p className="text-sm">Signed in as {session.email}</p>
+            <SiteHeader>
+                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+                    <p className="text-graphite">
+                        Signed in as <span className="break-all text-ink">{session.email}</span>
+                    </p>
+                    <form action={signOut}>
+                        <button type="submit" className="link">Sign out</button>
+                    </form>
+                </div>
+            </SiteHeader>
 
-            <form action={signOut}>
-                <button type="submit" className="underline">Sign out</button>
-            </form>
+            <main className="mx-auto w-full max-w-5xl flex-1 px-5 py-10 sm:px-8 sm:py-14">
+                <div className="max-w-3xl">
+                    <h1 className="text-[2rem] leading-tight font-semibold tracking-tight sm:text-[2.5rem]">
+                        Your applications
+                    </h1>
 
-            <ApplicationForm />
+                    <section aria-labelledby="add-application" className="mt-8">
+                        <h2 id="add-application" className="text-lg font-semibold">
+                            Add an application
+                        </h2>
+                        <ApplicationForm />
+                    </section>
 
-            <section className="space-y-3">
-                <h2 className="text-lg font-semibold">Applications</h2>
+                    <section aria-labelledby="applications" className="mt-12">
+                        <h2 id="applications" className="text-lg font-semibold">
+                            Applications
+                        </h2>
+                        <Suspense fallback={<p className="mt-4 text-graphite">Loading applications…</p>}>
+                            <ApplicationList userId={session.id} />
+                        </Suspense>
+                    </section>
+                </div>
+            </main>
 
-                <Suspense fallback={<p className="text-green-700">Loading applications…</p>}>
-                    <ApplicationList userId={session.id} />
-                </Suspense>
-            </section>
+            <SiteFooter />
         </>
     );
 }
-
-

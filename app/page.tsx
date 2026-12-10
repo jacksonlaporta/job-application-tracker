@@ -1,14 +1,30 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
-import Tracker from "./ui/tracker";
+import { readSession } from "@/app/lib/session";
+import Landing from "@/app/ui/landing/landing";
+import SiteHeader from "@/app/ui/site-header";
+import Tracker from "@/app/ui/tracker";
+
+export const metadata: Metadata = {
+  title: "Job Application Tracker",
+  description:
+    "Track job applications in one place: which roles are saved, applied for, at interview or closed.",
+};
+
+async function HomeContent() {
+  const session = await readSession();
+
+  if (!session) {
+    return <Landing />;
+  }
+
+  return <Tracker session={session} />;
+}
 
 export default function Home() {
   return (
-    <main className="mx-auto w-full max-w-2xl space-y-8 p-6">
-      <h1 className="text-2xl font-bold">Job Application Tracker</h1>
-
-      <Suspense fallback={<p className="text-green-700">Loading...</p>}>
-        <Tracker />
-      </Suspense>
-    </main>
+    <Suspense fallback={<SiteHeader />}>
+      <HomeContent />
+    </Suspense>
   );
 }

@@ -2,7 +2,7 @@
 
 Track job applications in one place: which roles are saved, applied for, at interview or closed.
 
-> Status: updated on 8 December 2026. Checkpoints 1 to 3 are built. Each user signs in with Amazon Cognito, and sees and changes only their own applications. The app can be deployed to AWS, where a release that fails its health check is rolled back automatically.
+> Status: updated on 10 December 2026. Checkpoints 1 to 3 are built. Signed out, the root address shows a landing page that explains the app and leads to sign-in. Signed in, it shows the tracker. Each user signs in with Amazon Cognito, and sees and changes only their own applications. The app can be deployed to AWS, where a release that fails its health check is rolled back automatically.
 
 ## Tech stack
 
@@ -71,7 +71,7 @@ The project is built in checkpoints. The last one is an outline and may change.
    npm run dev
    ```
 
-7. Open http://localhost:3000. Signed out, the page shows "You need to sign in to see the applications." with a link to sign in.
+7. Open http://localhost:3000. Signed out, the page describes the app and offers "Sign in or create an account". After sign-in, the same address shows the tracker.
 
 ### A local database from Checkpoint 1
 
@@ -173,7 +173,7 @@ The user, password and database name of the app's database are applied only when
 
 The test database has its own user and password, which reach no other database. The integration tests delete data, so they never use the credentials of the app's database.
 
-Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the prompt to sign in.
+Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the landing page.
 
 ### Database commands
 
@@ -498,13 +498,13 @@ Each test empties the tables before it runs. Jest runs them with Node's `--exper
 
 The demo works locally and on the deployed app. Two browser profiles keep two separate sets of cookies, so two accounts can be signed in at once. A private window works as the second profile.
 
-1. In the first profile, open the app, at http://localhost:3000 or at its deployed address, and choose "Sign in". On the Cognito page, choose "Sign up", register account A with an email address you can read, and enter the code sent to it. The tracker shows "Signed in as" with account A's email.
+1. In the first profile, open the app, at http://localhost:3000 or at its deployed address, and choose "Sign in or create an account". On the Cognito page, choose "Sign up", register account A with an email address you can read, and enter the code sent to it. The page shows the tracker, with "Signed in as" and account A's email at the top.
 2. In the second profile, do the same for account B, with a different email address.
 3. Account A creates an application. Account B creates a different one.
 4. Refresh both profiles. Each list shows only that account's application.
 5. Each account changes the stage of its own application and refreshes. The new stage is kept.
 6. Only locally, because the deployed database cannot be reached from outside AWS: in pgAdmin, the `users` table has two rows, and the `user_id` of each application matches the account that created it.
-7. In the first profile, choose "Sign out". The page shows the prompt to sign in, and a refresh keeps it signed out. Choosing "Sign in" again shows the Cognito sign-in page, because signing out also ended the Cognito session.
+7. In the first profile, choose "Sign out". The page shows the landing page, and a refresh keeps it signed out. Choosing "Sign in or create an account" again shows the Cognito sign-in page, because signing out also ended the Cognito session.
 
 ## Development workflow
 
@@ -515,14 +515,14 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 
 ## How it works
 
-- Reading: the home page is a Server Component. It reads the session on the server. Signed out, it shows only the prompt to sign in. Signed in, the list component reads the signed-in user's applications from PostgreSQL through Prisma, on every request, newest first. The list sits inside a `<Suspense>` boundary, so the rest of the page is shown first and the list is streamed in.
+- Reading: the home page is a Server Component. It reads the session on the server, inside a `<Suspense>` boundary, and passes it to the tracker. Signed out, it shows the landing page, which describes the app and leads to sign-in. Without a session cookie, this needs no database query. Signed in, it shows the tracker, and the list component reads the signed-in user's applications from PostgreSQL through Prisma, on every request, newest first. The list sits inside a `<Suspense>` boundary, so the rest of the page is shown first and the list is streamed in.
 - Creating: the form is a Client Component that calls a Server Action. The action checks the session, validates the input on the server, saves the application with the stage Saved and the signed-in user as its owner, and asks Next.js to render the page again, so the list shows it. When the input is wrong, the action returns one message for each field and the values that were typed, and nothing is saved.
 - Changing the stage: each application has a small form with the four stages. Its Server Action checks the session, the stage and the id, then updates the record in one database operation that matches both the id and the owner. When no record matches, the page says that the application could not be found. Another user's application and a missing one give the same answer, so the answer never reveals that a record exists.
 - Protecting the actions: a Server Action can be called directly, not only from the page, so both actions check the session themselves. Without a valid session, they change nothing and say "Your session has ended. Please sign in again."
 - Validation: `app/lib/validation.ts` checks a new application. Company and job title are required and trimmed, and the URL is optional and must use http or https. `app/lib/stage-input.ts` checks a change of stage: the stage is one of the four, and the id is a whole number from 1 to the largest PostgreSQL integer. The database also rejects a blank company or job title, with check constraints, and its stage column accepts only the four values.
 - Sign-in: `/auth/sign-in` sends the browser to Cognito managed login, with a new `state` value and a new PKCE verifier kept in a short-lived `HttpOnly` cookie. `/auth/callback` checks the `state`, exchanges the code for tokens on the server, and checks the ID token. It then creates or updates the local user, found by the Cognito `sub` claim, and starts a session. When any step fails, it shows "Sign-in failed. Please try again." and starts no session.
 - Sessions: the session cookie holds a random identifier of 32 bytes. The database stores only its SHA-256 hash, so a copy of the `sessions` table cannot be used to sign in. The cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. A session lasts seven days from sign-in, checked on the server. An expired session is deleted when it is next read.
-- Sign-out: the "Sign out" button calls a Server Action. It deletes the session row and the cookie, then sends the browser to Cognito's logout endpoint, which ends the Cognito session and returns to the tracker.
+- Sign-out: the "Sign out" button calls a Server Action. It deletes the session row and the cookie, then sends the browser to Cognito's logout endpoint, which ends the Cognito session and returns to the landing page.
 - Ownership: every application has a required owner, a row in the `users` table. Deleting a user deletes their sessions and applications.
 - Failures: when the database fails during a write, the page shows a plain message and keeps what was typed. The technical details go to the server log.
 - Logs: errors are written as one JSON line each, by `app/lib/logger.ts`. `instrumentation.ts` logs the server errors that the code does not handle.
@@ -532,8 +532,11 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | Folder or file          | Purpose                                                                                                         |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `app/`                  | The routes: pages and layouts, plus the folders below                                                           |
+| `app/page.tsx`          | The home page, `/`: the landing page when signed out, the tracker when signed in                                |
 | `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation and the logger |
-| `app/ui/`               | React components                                                                                                |
+| `app/ui/`               | React components, including the header and the footer that both views share                                    |
+| `app/ui/landing/`       | The components of the landing page                                                                              |
+| `public/linkedin/`      | LinkedIn's logo for the footer, in black and in white, as downloaded from LinkedIn's brand site                 |
 | `app/auth/`             | The sign-in route and its callback                                                                              |
 | `app/health/`           | The health check, `GET /health`: answers 200 while the server runs, without querying the database               |
 | `app/generated/prisma/` | The Prisma client, generated by `npm ci`. Not committed                                                         |

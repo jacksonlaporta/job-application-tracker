@@ -178,5 +178,23 @@ How to reach the cases that the interface does not offer:
 - A database failure during a write: stop the database with `docker compose down`, submit the form, then start it again with `docker compose up -d`.
 - Another user's application: signed in as account B, open the developer tools and find the stage form of one of B's applications. Change the value of its hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and submit. The page says that the application could not be found, and pgAdmin shows A's stage unchanged.
 - An action without a session: open the tracker in two tabs, sign out in one, then submit a form in the other. The page says "Your session has ended. Please sign in again.", and nothing is saved.
-- An expired session: in pgAdmin, set the `expires_at` of your row in `sessions` to a time in the past, then refresh the tracker. The page shows the prompt to sign in, and the row is gone.
+- An expired session: in pgAdmin, set the `expires_at` of your row in `sessions` to a time in the past, then refresh the tracker. The page shows the landing page, and the row is gone.
 - A failed callback: in a signed-out window, open http://localhost:3000/auth/callback directly. The page shows "Sign-in failed. Please try again.", and the window stays signed out.
+
+### The landing page and the tracker
+
+`/` shows the landing page when signed out and the tracker when signed in. Neither view has an automated test. They are checked by hand, in the browser's developer tools:
+
+- `npm run build` lists `/` as `◐ (Partial Prerender)`.
+- In a private window, with the database stopped (`docker compose down`), `/` still shows the landing page, because without a session cookie the session is not looked up.
+- "Sign in or create an account" opens the Cognito sign-in page. After sign-in, `/` shows the tracker, with "Signed in as" and the account's email in the header.
+- "Sign out" returns to `/`, which shows the landing page.
+- The browser tab shows "Job Application Tracker" in both views.
+- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", each stage list and its "Update" button, then the footer links.
+- The Accessibility panel shows one `h1` in each view, and the landmarks `banner`, `main` and `contentinfo`. On the landing page, the preview is a table with the caption "Sample applications. The companies are invented.". Each row is headed by a job title and a company, and has "Current stage" under exactly one stage.
+- At 360 px wide in the device toolbar, and at 200% zoom in a desktop window, nothing scrolls sideways in either view. At 360 px, the preview's stage columns show the numbers 1 to 4, and the stage names are listed above the table.
+- With `prefers-color-scheme: dark` emulated in the Rendering panel, both views use the dark colours, all the text stays readable, and the stage lists open in dark colours too.
+- Submitting the form empty shows "Enter the job title" and "Enter the company's name" in the error colour, in both themes.
+- With `prefers-reduced-motion: reduce` emulated, nothing changes, because nothing on the page moves.
+- The links in the footer open the pages they name.
+- The GitHub and LinkedIn icons in the footer are black in the light theme and white in the dark theme. In the Accessibility panel they are links named "GitHub" and "LinkedIn". In the Network panel, only the LinkedIn logo for the current theme is downloaded.
