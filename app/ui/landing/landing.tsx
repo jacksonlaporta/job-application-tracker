@@ -36,6 +36,7 @@ export default function Landing() {
                         <ul className="max-w-[68ch] list-disc space-y-2 pl-5 marker:text-rule">
                             <li>Add an application with a job title, a company and an optional link.</li>
                             <li>Change its stage as it moves on: Saved, Applied, Interview or Closed.</li>
+                            <li>Delete an application you no longer need.</li>
                             <li>See only your own applications. No other account can see or change them.</li>
                         </ul>
                     </section>

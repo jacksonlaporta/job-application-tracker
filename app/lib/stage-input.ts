@@ -1,4 +1,5 @@
 import { Stage } from "../generated/prisma/enums";
+import { INVALID_ID_MESSAGE, parseApplicationId } from "./application-id";
 
 export type StageChange = {
   id: number;
@@ -20,28 +21,17 @@ export type RawStageChange = {
 };
 
 const stages: readonly string[] = Object.values(Stage);
-const MAX_ID = 2147483647;
 
 function isApplicationStage(value: unknown): value is Stage {
   return typeof value === "string" && stages.includes(value);
 }
 
-function parseId(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d+$/.test(value)) {
-    return null;
-  }
-
-  const id = Number(value);
-  return id >= 1 && id <= MAX_ID ? id : null;
-}
-
 export function validateStageChange(raw: RawStageChange): StageChangeResult {
   const errors: StageChangeErrors = {};
-  const id = parseId(raw.id);
+  const id = parseApplicationId(raw.id);
 
   if (id === null) {
-    errors.id =
-      "This application could not be identified. Reload the page and try again";
+    errors.id = INVALID_ID_MESSAGE;
   }
 
   if (!isApplicationStage(raw.stage)) {

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { ApplicationList } from "./application-list";
 import ApplicationForm from "./application-form";
+import DeleteStatusProvider from "./delete-status";
 import SiteFooter from "./site-footer";
 import SiteHeader from "./site-header";
 import { signOut } from "../lib/auth-actions";
@@ -39,9 +40,11 @@ export default function Tracker({ session }: { session: Session }) {
                         <h2 id="applications" className="text-lg font-semibold">
                             Applications
                         </h2>
-                        <Suspense fallback={<p className="mt-4 text-graphite">Loading applications…</p>}>
-                            <ApplicationList userId={session.id} />
-                        </Suspense>
+                        <DeleteStatusProvider>
+                            <Suspense fallback={<p className="mt-4 text-graphite">Loading applications…</p>}>
+                                <ApplicationList userId={session.id} />
+                            </Suspense>
+                        </DeleteStatusProvider>
                     </section>
                 </div>
             </main>
