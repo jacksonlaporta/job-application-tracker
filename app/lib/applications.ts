@@ -25,3 +25,14 @@ export async function setApplicationStage(
 
   return result.count === 1;
 }
+
+export async function removeApplication(
+  id: number,
+  userId: number,
+): Promise<boolean> {
+  const result = await prisma.application.deleteMany({
+    where: { id, userId },
+  });
+
+  return result.count === 1;
+}

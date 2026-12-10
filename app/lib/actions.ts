@@ -5,7 +5,12 @@ import {
   validateApplicationInput,
   type ApplicationInputErrors,
 } from "./validation";
-import { saveApplication, setApplicationStage } from "./applications";
+import {
+  removeApplication,
+  saveApplication,
+  setApplicationStage,
+} from "./applications";
+import { INVALID_ID_MESSAGE, parseApplicationId } from "./application-id";
 import { validateStageChange } from "./stage-input";
 import { logger } from "./logger";
 import { readSession } from "./session";
@@ -17,6 +22,10 @@ export type ApplicationFormState = {
 };
 
 export type StageFormState = {
+  message: string | null;
+};
+
+export type DeleteFormState = {
   message: string | null;
 };
 
@@ -104,6 +113,46 @@ export async function changeApplicationStage(
   } catch (error) {
     logger.error("application.stage.failed", { error, applicationId: id });
     return { message: "The stage could not be saved. Please try again." };
+  }
+
+  if (!found) {
+    return {
+      message: "This application could not be found. It may have been removed.",
+    };
+  }
+
+  refresh();
+
+  return { message: null };
+}
+
+export async function deleteApplication(
+  previousState: DeleteFormState,
+  formData: FormData,
+): Promise<DeleteFormState> {
+  let found: boolean;
+
+  const id = parseApplicationId(formData.get("id"));
+
+  if (id === null) {
+    return { message: INVALID_ID_MESSAGE };
+  }
+
+  try {
+    const session = await readSession();
+
+    if (!session) {
+      return {
+        message: "Your session has ended. Please sign in again.",
+      };
+    }
+
+    found = await removeApplication(id, session.id);
+  } catch (error) {
+    logger.error("application.delete.failed", { error, applicationId: id });
+    return {
+      message: "The application could not be deleted. Please try again.",
+    };
   }
 
   if (!found) {

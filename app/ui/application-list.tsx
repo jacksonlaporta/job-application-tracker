@@ -1,3 +1,4 @@
+import DeleteApplicationForm from "./delete-form";
 import ApplicationStageForm from "./stage-form";
 import { listApplications } from "@/app/lib/applications";
 
@@ -23,7 +24,14 @@ export async function ApplicationList({ userId }: { userId: number }) {
                         <p className="font-semibold wrap-break-word">{application.title}</p>
                         <p className="text-sm text-graphite wrap-break-word">{application.company}</p>
                     </div>
-                    <ApplicationStageForm id={application.id} stage={application.stage} />
+                    <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+                        <ApplicationStageForm id={application.id} stage={application.stage} />
+                        <DeleteApplicationForm
+                            id={application.id}
+                            title={application.title}
+                            company={application.company}
+                        />
+                    </div>
                 </li>
             ))}
         </ul>

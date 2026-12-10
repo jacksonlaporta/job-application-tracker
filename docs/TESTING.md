@@ -123,9 +123,23 @@ The ID arrives as text, from a hidden field. The stage arrives as text, from a s
 - rejects an id that is not text
 - rejects a missing ID and a missing stage, and reports both
 
+The id is checked by `parseApplicationId`, in `app/lib/application-id.ts`, which the stage change and the delete share.
+
 Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an update arrives in a request, as text, and a request can be written by hand with any value.
 - edge cases I identified myself:
   - TODO
+
+## Unit tests: application id
+
+In `app/lib/application-id.test.ts`. The delete sends only the id, from a hidden field, so the id check is tested on its own:
+
+- accepts a whole number written as text
+- accepts the first id, 1
+- accepts the largest id that a PostgreSQL integer holds, 2147483647
+- rejects the first id above it, 2147483648
+- rejects the id 0
+- rejects the id %p, with `it.each`, for `abc`, `1.5`, `-3`, an empty value, ` 12` with a leading space, and `1e3`
+- rejects %p, which is not text, with `it.each`, for the number 12, `null` and `undefined`
 
 ## Integration tests
 
@@ -140,6 +154,10 @@ In `app/lib/applications.integration.test.ts`:
 - a user can change the stage of their own application
 - a user cannot change the stage of another user's application: the result is `false`, and the stage stored in the database stays the same
 - another user's application gives the same result as a missing application
+- a user can delete their own application: the result is `true`, and the row is gone
+- deleting one application leaves the user's other applications
+- a user cannot delete another user's application: the result is `false`, and the row is still there
+- deleting a missing application gives the same result as another user's
 
 ### How they run
 
@@ -176,7 +194,8 @@ How to reach the cases that the interface does not offer:
 - An invalid stage: change the value of an option in the browser's developer tools, then submit.
 - A valid ID with no matching record: with the list open, delete the row in pgAdmin, then change its stage in the page.
 - A database failure during a write: stop the database with `docker compose down`, submit the form, then start it again with `docker compose up -d`.
-- Another user's application: signed in as account B, open the developer tools and find the stage form of one of B's applications. Change the value of its hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and submit. The page says that the application could not be found, and pgAdmin shows A's stage unchanged.
+- Another user's application: signed in as account B, open the developer tools and find the stage form of one of B's applications. Change the value of its hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and submit. The page says that the application could not be found, and pgAdmin shows A's stage unchanged. The same works for the delete form: after confirming, the page says that the application could not be found, and pgAdmin still shows A's row.
+- A deleted application in another tab: open the tracker in two tabs, delete an application in one, then choose "Update" or "Delete" for it in the other. The page says "This application could not be found. It may have been removed."
 - An action without a session: open the tracker in two tabs, sign out in one, then submit a form in the other. The page says "Your session has ended. Please sign in again.", and nothing is saved.
 - An expired session: in pgAdmin, set the `expires_at` of your row in `sessions` to a time in the past, then refresh the tracker. The page shows the landing page, and the row is gone.
 - A failed callback: in a signed-out window, open http://localhost:3000/auth/callback directly. The page shows "Sign-in failed. Please try again.", and the window stays signed out.
@@ -190,11 +209,15 @@ How to reach the cases that the interface does not offer:
 - "Sign in or create an account" opens the Cognito sign-in page. After sign-in, `/` shows the tracker, with "Signed in as" and the account's email in the header.
 - "Sign out" returns to `/`, which shows the landing page.
 - The browser tab shows "Job Application Tracker" in both views.
-- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", each stage list and its "Update" button, then the footer links.
+- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", then for each application its stage list, "Update" and "Delete", then the footer links.
 - The Accessibility panel shows one `h1` in each view, and the landmarks `banner`, `main` and `contentinfo`. On the landing page, the preview is a table with the caption "Sample applications. The companies are invented.". Each row is headed by a job title and a company, and has "Current stage" under exactly one stage.
 - At 360 px wide in the device toolbar, and at 200% zoom in a desktop window, nothing scrolls sideways in either view. At 360 px, the preview's stage columns show the numbers 1 to 4, and the stage names are listed above the table.
 - With `prefers-color-scheme: dark` emulated in the Rendering panel, both views use the dark colours, all the text stays readable, and the stage lists open in dark colours too.
 - Submitting the form empty shows "Enter the job title" and "Enter the company's name" in the error colour, in both themes.
 - With `prefers-reduced-motion: reduce` emulated, nothing changes, because nothing on the page moves.
 - The links in the footer open the pages they name.
+- "Delete" opens the browser's dialog, which names the job title and the company. "Cancel" keeps the application, in the list and in pgAdmin, and the focus stays on "Delete". "OK" removes it from both.
+- Keyboard and delete: Tab to a "Delete" button and press Enter, then choose "OK". The message "Deleted" followed by the job title and company appears above the list, with the focus on it and a visible outline. The next Tab reaches the stage list of the first application left.
+- A delete sent before the page is interactive: in the Network panel, set the throttling to "Slow 4G" and reload. Choose "Delete" as soon as the list appears. The dialog still appears before anything is deleted.
+- In the Accessibility panel, each "Delete" button is named with its application, such as "Delete Data analyst at Brackenfield Rail".
 - The GitHub and LinkedIn icons in the footer are black in the light theme and white in the dark theme. In the Accessibility panel they are links named "GitHub" and "LinkedIn". In the Network panel, only the LinkedIn logo for the current theme is downloaded.
