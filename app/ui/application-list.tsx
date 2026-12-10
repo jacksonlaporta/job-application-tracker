@@ -29,10 +29,29 @@ export async function ApplicationList({ userId }: { userId: number }) {
                             <p className="text-sm text-graphite wrap-break-word">{application.company}</p>
                             {link && (
                                 <p className="mt-1 text-sm">
-                                    <a href={link.href} rel="noreferrer" className="link wrap-break-word">
+                                    <a
+                                        href={link.href}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="link wrap-break-word"
+                                    >
                                         {link.hostname}
+                                        <svg
+                                            aria-hidden="true"
+                                            viewBox="0 0 12 12"
+                                            className="ml-1 inline-block size-3 align-baseline"
+                                        >
+                                            <path
+                                                d="M4.5 2.5h5v5M9.5 2.5l-7 7"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                strokeWidth="1.5"
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            />
+                                        </svg>
                                         <span className="sr-only">
-                                            , job posting for {application.title} at {application.company}
+                                            , job posting for {application.title} at {application.company}, opens in a new tab
                                         </span>
                                     </a>
                                 </p>
