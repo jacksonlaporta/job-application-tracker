@@ -2,7 +2,7 @@
 
 Track job applications in one place: which roles are saved, applied for, at interview or closed.
 
-> Status: updated on 10 December 2026. Checkpoints 1 to 3 are built. Signed out, the root address shows a landing page that explains the app and leads to sign-in. Signed in, it shows the tracker. Each user signs in with Amazon Cognito, and sees, changes and deletes only their own applications. The app can be deployed to AWS, where a release that fails its health check is rolled back automatically.
+> Status: updated on 11 December 2026. Checkpoints 1 to 4 are built. Signed out, the root address shows a landing page that explains the app and leads to sign-in. Signed in, it shows the tracker. Each user signs in with Amazon Cognito, and sees, changes and deletes only their own applications. The app runs on AWS, and GitHub Actions releases every merge to `main` once its checks pass. A failed migration stops the release before the app is updated, and a release that fails its health check is rolled back automatically.
 
 ## Tech stack
 
@@ -25,7 +25,8 @@ The project is built in checkpoints. The last one is an outline and may change.
 | 1          | Local application with Next.js and PostgreSQL: create applications, list them and change their stage                                 | Built   |
 | 2          | Accounts and permissions with Amazon Cognito: sign-in, sessions, and each user limited to their own applications                     | Built   |
 | 3          | Deployment and troubleshooting on AWS: Docker, AWS CDK, Amazon ECS, health checks, CloudWatch logs and rolling back a failed release | Built   |
-| 4          | Importing applications from a CSV file in the background with Amazon SQS, with retries that create no duplicates                     | Planned |
+| 4          | Releases from GitHub Actions: checks on every pull request, then each merge to `main` built, migrated, deployed and verified on AWS  | Built   |
+| 5          | Importing applications from an uploaded CSV file in the background with Amazon SQS, where a retried import adds no duplicates        | Planned |
 
 ## Requirements
 
