@@ -251,6 +251,29 @@ The app stayed available throughout. ECS keeps the old task until a new one is h
 
 ## Before coding
 
+### The path from a merge to a healthy task
+
+```mermaid
+flowchart TD
+    merge["A pull request is merged into main"] --> check{"check: lint, build, type check, unit and integration tests"}
+    check -->|fails| skipped["deploy is skipped. The running version keeps serving"]
+    check -->|passes| build["deploy starts, in the demo environment, one release at a time. Both images are built for ARM64 and tagged with the commit SHA"]
+    build --> role["GitHub's OIDC token is exchanged for the deploy role's credentials"]
+    role --> push["Both images are pushed to ECR"]
+    push --> migrationStack["cdk deploy JobTrackerMigration with the new tag"]
+    migrationStack --> migrate{"The migration task runs prisma migrate deploy"}
+    migrate -->|exit code other than 0| stopped["The job fails before the service is updated. The running version keeps serving"]
+    migrate -->|exit code 0| serviceStack["cdk deploy JobTrackerService with the new tag"]
+    serviceStack --> health{"ECS starts a task with the new image. Does it pass the load balancer's health check on /health?"}
+    health -->|three tasks fail| rollback["The circuit breaker rolls back to the previous task definition, and the job fails"]
+    health -->|passes| traffic["The load balancer sends traffic to the new task, and ECS stops the old one"]
+    traffic --> verify{"Check the release: rollout COMPLETED, the running task on the image ECR holds for the commit, /health 200 over HTTPS"}
+    verify -->|a check fails| failed["The job fails"]
+    verify -->|all pass| live["The new version serves traffic"]
+```
+
+Users see the new version only once the load balancer sends traffic to the new task. Before that point, each failure leaves the previous version serving: a failed check or migration stops the release before the service changes, and a task that fails its health check never receives traffic. If the last check fails, the new version may already be serving, and the failed job is the signal to look.
+
 ### 1. If the migration task stops with an error, what should the workflow do, and what should users still see?
 
 The `deploy` job stops without retrying, ends as failed, and shows the task's stop reason and the migration's logs from `/tracker/migrate`. The release does not update the service, so the running version keeps serving.
