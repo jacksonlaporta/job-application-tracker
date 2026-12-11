@@ -296,6 +296,39 @@ The error only said that AWS refused GitHub's token. CloudTrail's `AssumeRoleWit
 
 I ran `aws ecr describe-images`, `aws ecs describe-tasks` and `curl` from my computer, after the run.
 
+### A failed migration keeps the previous version
+
+To check the migration step, I merged a migration that fails on purpose (#43). It adds a required `test` column to `applications`, with a default that Prisma Client generates, `@default(cuid())`. In the database, the column is `NOT NULL` with no default, so the migration succeeds on CI's empty database and fails on the demo's, which has rows. Prisma warned about it when I created the migration locally: "There are 2 rows in this table, it is not possible to execute this step."
+
+| Run | Commit | `check` | `deploy` |
+| --- | --- | --- | --- |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48760359374) | `35a8b13`, the failing migration (#43) | Passed | Failed at "Run the migrations". "Deploy the app" and "Check the release" were skipped |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48763520627) | `1f6ceeb`, the migration removed (#44) | Passed | Passed |
+
+### What I checked after the failed migration
+
+Before the merge, the service ran the task definition `tracker:6`, with the image tagged `8f967660dbfac94d0753d56ea4bf903d12740407`.
+
+| Where | What it showed |
+| --- | --- |
+| ECS, the migration task | `tracker-migrate:5`, image `tracker-migrate:35a8b1341af14808296b0bee12bc3fe5a72f71c0`, exit code `1`, "Essential container in task exited" |
+| CloudWatch, `/tracker/migrate` | `P3018` for `20261211095803_fail_test`, database error `23502`: `column "test" of relation "applications" contains null values` |
+| ECS, the service | Still `tracker:6`: one deployment, `PRIMARY` and `COMPLETED`, last updated before the merge |
+| ECS, the running task | `RUNNING`, image `tracker:8f967660dbfac94d0753d56ea4bf903d12740407`, digest `sha256:5cc72375eddcd01119ce73ffd7dc631b6630c8dd7ce54d726887ce3bc8f63758`, the same as in ECR for that tag |
+| The deployed address | `/health` answered 200 over HTTPS |
+
+These checks ran from my computer, after the run, with `aws ecs describe-tasks`, `aws ecs describe-services`, `aws ecr describe-images`, `aws logs tail` and `curl`.
+
+The migration was a single statement, and PostgreSQL rejected it as a whole, so the schema stayed as it was and the previous version kept working against it. That is the case my first answer to "Before coding" depends on.
+
+### Clearing the failed migration
+
+Prisma records a failed migration in the `_prisma_migrations` table and applies no other migration until it is resolved. Every later release would have stopped at the migration step, including the one that removes the migration.
+
+Before merging the removal, the record was marked as rolled back with a one-off task on `tracker-migrate:5`, the failed release's migration task definition, whose image still contains the migration's folder. Only the command was overridden: `prisma migrate resolve --rolled-back 20261211095803_fail_test`. The task exited with `0` and logged "Migration 20261211095803_fail_test marked as rolled back."
+
+The removal's release (#44) then found four migrations and logged "No pending migrations to apply.": Prisma ignores a rolled-back record. It released `1f6ceebe806cf1b2b000975b1723c0b4526bd5e5` as `tracker:7`, the running task's digest, `sha256:fe4b967ad47b9b8fae014dc30635f39568216036e4fceaccee71d7edf6bab800`, matched ECR's, and `/health` answered 200. The README's "After a failed migration" gives the steps.
+
 ### A change from my first answer
 
 My answer to the first question said the run would show the migration's logs. It does not. Anyone signed in to GitHub can read the run, and Prisma's first log line names the database host, so the run shows the task's exit code and stop reason, and the command that reads the logs (ADR 0028).

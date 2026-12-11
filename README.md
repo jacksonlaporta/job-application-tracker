@@ -393,7 +393,7 @@ export AWS_PROFILE=<profile>
 Every push to `main` releases the app. In the CI workflow, the `deploy` job starts once the `check` job has passed for the same commit. It never runs for a pull request. One release runs at a time: a merge during a release waits, and a newer merge replaces the one that waits. The job:
 
 1. builds both images for ARM64, tagged with the full commit hash, and pushes them to Amazon ECR;
-2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is;
+2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is. Before the next release, follow [After a failed migration](#after-a-failed-migration);
 3. deploys `JobTrackerService` with the new tag. If the new version fails its health check, ECS goes back to the previous version, and the job fails;
 4. checks the release: the rollout is complete, the running task uses the image that ECR holds for the commit, and `/health` answers 200 over HTTPS.
 
@@ -458,7 +458,7 @@ Use these steps for the first release, when the workflow cannot run, or to relea
    aws ecs describe-tasks --cluster tracker --tasks $TASK --query "tasks[0].[containers[0].exitCode, stoppedReason]" --output text
    ```
 
-   The result must start with `0`. If it does not, stop here: the version already running is not affected. `aws logs tail /tracker/migrate --since 1h` shows what happened.
+   The result must start with `0`. If it does not, stop here: the version already running is not affected. `aws logs tail /tracker/migrate --since 1h` shows what happened, and [After a failed migration](#after-a-failed-migration) shows how to recover.
 
 6. Deploy the app. Enter `y` if the command asks for approval:
 
@@ -491,6 +491,34 @@ Use these steps for the first release, when the workflow cannot run, or to relea
    The first command prints `200`. The second prints the image, which ends with the tag of this release.
 
 The app's logs are in CloudWatch. `aws logs tail /tracker/app --follow` shows them as they arrive.
+
+### After a failed migration
+
+A failed migration stops the release before the app is updated, so the running version keeps serving. Prisma records the failure in the `_prisma_migrations` table and applies no other migration until it is resolved: until then, every release stops at the migration step, including one that fixes or removes the migration.
+
+These steps apply when the failed migration left the schema as it was, as a migration with a single statement does. If it applied part of its changes, read Prisma's [Patching and hotfixing](https://www.prisma.io/docs/orm/prisma-migrate/workflows/patching-and-hotfixing) guide first.
+
+1. Read why it failed. The error names the migration:
+
+   ```bash
+   aws logs tail /tracker/migrate --since 1h
+   ```
+
+2. Mark the migration as rolled back. The task below runs the latest migration task definition, the failed release's, whose image contains the migration, with only its command changed. Set `MIGRATION` to the migration's folder name, such as `20261211095803_fail_test`:
+
+   ```bash
+   MIGRATION=<migration name>
+   OVERRIDES=$(printf '{"containerOverrides":[{"name":"migrate","command":["node_modules/.bin/prisma","migrate","resolve","--rolled-back","%s"]}]}' "$MIGRATION")
+   NETWORK=$(aws cloudformation describe-stacks --stack-name JobTrackerMigration --query "Stacks[0].Outputs[?OutputKey=='NetworkConfiguration'].OutputValue" --output text)
+   TASK=$(aws ecs run-task --cluster tracker --task-definition tracker-migrate --launch-type FARGATE --network-configuration "$NETWORK" --overrides "$OVERRIDES" --query "tasks[0].taskArn" --output text)
+   aws ecs wait tasks-stopped --cluster tracker --tasks $TASK
+   aws ecs describe-tasks --cluster tracker --tasks $TASK --query "tasks[0].[containers[0].exitCode, stoppedReason]" --output text
+   aws logs tail /tracker/migrate --since 10m
+   ```
+
+   The result must start with `0`, and the log must end with `Migration <migration name> marked as rolled back.` The record stays in the table, and Prisma ignores it from then on.
+
+3. Fix or remove the migration in a pull request, and merge it. Its release applies the pending migrations as usual.
 
 ### Changing a wrong address
 
