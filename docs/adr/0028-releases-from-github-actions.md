@@ -1,0 +1,93 @@
+# ADR 0028: Releases run from GitHub Actions, after the checks pass on `main`
+
+- Status: Accepted. Replaces ADR 0022
+- Date: 11 December 2026
+
+## Context
+
+ADR 0022 kept deployments on a local computer for Checkpoint 3. The requirements now ask for releases to run from GitHub Actions:
+
+- The lint, the type check, the build, and the unit and integration tests stay on pull requests.
+- A release runs only after those checks pass for the same commit on `main`.
+- One release runs at a time against the demo environment.
+- The release checks the version it deployed, and fails when ECS rolls it back, even though the previous version is then healthy.
+
+The CI workflow has one job, `check`, which runs on pull requests and on pushes to `main`. A release builds two ARM64 images (ADR 0014), pushes them to ECR (ADR 0020), deploys the migration stack, runs the migration task and checks its exit code (ADR 0013), then deploys the service stack. AWS access comes from the role of ADR 0027.
+
+## Options
+
+Where the deploy job lives:
+
+### A. A job in the CI workflow, after `check`
+
+- For: both jobs belong to the run that the push started, so they use the same commit. The run page shows `check`, then `deploy`.
+- Against: releases cannot be switched off from the Actions page without switching off the checks too. Every pull request run shows a skipped `deploy` job.
+
+### B. A separate workflow, started by `workflow_run` when CI succeeds
+
+- For: CI does not change, and releases can be switched off on their own.
+- Against: a second run. It checks out the latest commit on `main` unless it is told to use the one CI checked. Its branch filter compares names only, so a pull request from a fork's `main` branch matches it.
+
+### C. A separate workflow that calls CI as a reusable workflow
+
+- For: one run, with the release in a file of its own.
+- Against: two files, and CI loses its own push trigger.
+
+Where the ARM64 images are built:
+
+### D. A GitHub-hosted ARM64 runner
+
+- For: a native build, with the same commands as on an Apple silicon Mac.
+- Against: the checks run on x86 and the images on ARM64, so a problem specific to ARM64 shows only in the release.
+
+### E. An x86 runner, with QEMU emulation
+
+- For: the most common setup.
+- Against: every build step is emulated, which is several times slower, and two more actions are needed.
+
+What happens to a merge while a release runs:
+
+### F. GitHub's default queue
+
+One release runs and one waits. A newer merge replaces the waiting one.
+
+- For: the latest commit goes out sooner, and it contains the replaced commit's changes. Its migration task applies every pending migration.
+- Against: the replaced commit never has a release of its own.
+
+### G. `queue: max`
+
+Up to 100 releases wait, and each merge is released in order.
+
+- For: a failure points to exactly one commit.
+- Against: the latest commit waits behind every older release.
+
+## Decision
+
+Options A, D and F.
+
+- `ci.yml` gets a `deploy` job. It needs `check`, and runs only when the event is a push to `main`. It runs on `ubuntu-24.04-arm`, references the `demo` environment (ADR 0027), and is the only job with `id-token: write`. Its concurrency group is `demo`, with `cancel-in-progress: false`, so a running release is never stopped between the migration and the service update.
+- The job builds both images tagged with the commit (ADR 0020), and only then gets credentials from the role. It pushes the images, runs `cdk deploy --exclusively` for `JobTrackerMigration`, runs the migration task, and stops unless its exit code is `0`. Then it runs `cdk deploy --exclusively` for `JobTrackerService`.
+- Both `cdk deploy` commands use `--require-approval never`. The workflow has no terminal to confirm a change to IAM or to a security group, and such a change has already been reviewed in its pull request.
+- It then checks the release, and fails unless:
+  - the service's primary deployment is `COMPLETED` and uses the new task definition;
+  - the running task's image ends with the commit, and its digest is the one ECR holds for that tag;
+  - `/health` answers 200 over HTTPS.
+- After a failure, a last step prints the tag of the image the service runs, what `/health` answers, and the service's latest events.
+- Anyone signed in to GitHub can read the run's log, so:
+  - the AWS account ID is masked;
+  - the containers' logs are not printed, because Prisma names the database host and a failed constraint can print row values. The run gives the migration task's exit code and stop reason, and the command that reads its logs;
+  - the load balancer's address is replaced in the output of `cdk deploy`, because the certificate it presents names the app's address.
+- The actions are pinned to a major version, such as `@v6`, as in the other workflows.
+- The README keeps the manual release steps, for when the workflow cannot run.
+
+## Consequences
+
+- A failing check skips the release. A failing migration stops it before the service is updated, and the running version keeps serving.
+- After a rollback, `/health` answers 200 from the previous version, so the job checks the image first.
+- A release from a computer is outside the concurrency group, and must not run at the same time as the workflow.
+- With `--exclusively`, the workflow never creates or changes the other stacks. After the database stack is removed, the app is brought back with the manual steps.
+- A new load balancer answers at the app's address only once the DNS record points to it, so the first release, and any release that creates the service stack again, is done by hand.
+- A merged change to IAM or to a security group is deployed without a prompt.
+- Why a migration or the app failed is read from a computer, with `aws logs tail`, not in the run.
+- A new release of an action within its major version is used without a review.
+- Once the demo is removed, every push to `main` fails at the deploy job until the job is changed. The `check` job is not affected.

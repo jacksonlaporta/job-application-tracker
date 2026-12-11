@@ -51,7 +51,7 @@ export class GitHubAccessStack extends cdk.Stack {
     );
 
     for (const repository of props.imageRepositories) {
-      repository.grantPush(role);
+      repository.grantPullPush(role);
       repository.grantRead(role);
     }
 
