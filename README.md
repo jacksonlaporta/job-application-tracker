@@ -270,16 +270,17 @@ The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. 
 
 The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. These CDK stacks create it:
 
-| Stack                   | What it creates                                                                     |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| `JobTrackerAuth`        | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
-| `JobTrackerCertificate` | The HTTPS certificate for the app's address                                         |
-| `JobTrackerImages`      | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images |
-| `JobTrackerData`        | The network, and the PostgreSQL database on Amazon RDS                              |
-| `JobTrackerMigration`   | The ECS cluster, and the task that applies the database migrations                  |
-| `JobTrackerService`     | The load balancer, and the ECS service that runs the app                            |
+| Stack                    | What it creates                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `JobTrackerAuth`         | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
+| `JobTrackerCertificate`  | The HTTPS certificate for the app's address                                         |
+| `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images |
+| `JobTrackerData`         | The network, and the PostgreSQL database on Amazon RDS                              |
+| `JobTrackerMigration`    | The ECS cluster, and the task that applies the database migrations                  |
+| `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
+| `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011 and ADR 0013 to ADR 0024.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, and ADR 0027.
 
 ### Setting up the AWS resources
 
@@ -346,6 +347,34 @@ export AWS_PROFILE=<profile>
    ```
 
    It prints `job-tracker/cognito`.
+
+6. Give GitHub Actions access to AWS. GitHub Actions signs in to AWS through OpenID Connect (OIDC): each job gets a short-lived token from GitHub, and AWS swaps it for temporary credentials of one role. No AWS key is stored in GitHub. AWS accepts these tokens only from an OIDC provider, a record in the AWS account that names GitHub. An account can have only one for GitHub, and `JobTrackerGitHubAccess` creates it. Check that the account has none yet:
+
+   ```bash
+   aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[].Arn" --output text | tr '\t' '\n' | grep -c "token.actions.githubusercontent.com"
+   ```
+
+   It prints `0`. If it prints `1`, another project already created the provider: change `infra/lib/github-access-stack.ts` to import it with `iam.OidcProviderNative.fromOidcProviderArn` instead of creating one.
+
+   The role trusts only the `demo` environment of the repository named in `infra/bin/infra.ts`. In a fork, change `gitHubRepository` there first. Then deploy the stack. Enter `y` when the command lists the new IAM permissions:
+
+   ```bash
+   npx cdk deploy JobTrackerGitHubAccess
+   ```
+
+   Check whom the role trusts:
+
+   ```bash
+   ROLE_ARN=$(aws cloudformation describe-stacks --stack-name JobTrackerGitHubAccess --query "Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue" --output text)
+   aws iam get-role --role-name "${ROLE_ARN##*/}" --query "Role.AssumeRolePolicyDocument.Statement[0].Condition" --output json
+   ```
+
+   It shows `sts.amazonaws.com` as the `aud` value, and `repo:<owner>/<repository>:environment:demo` as the `sub` value.
+
+7. Create the `demo` environment on GitHub. In the repository, open Settings → Environments → New environment, enter `demo`, and select Configure environment. The name must match `gitHubEnvironment` in `infra/bin/infra.ts`. Then:
+
+   - Under Deployment branches and tags, choose Selected branches and tags, and add a rule for the branch `main`. A workflow run on any other branch cannot use the environment, so it cannot get the role's credentials.
+   - Under Environment secrets, add `AWS_ROLE_ARN`, with the value that `echo "$ROLE_ARN"` prints, and `APP_DOMAIN`, with the value in `infra/.env`. Only jobs that name the `demo` environment receive them, and GitHub hides their values in the run logs.
 
 ### Releasing a version
 
@@ -445,7 +474,7 @@ When it prints `deleted`, remove the `CNAME` records of the old address from the
 
 Both options permanently delete the database, with all its data. Run the commands from `infra/`, after choosing the AWS CLI profile with `export AWS_PROFILE=<profile>`. Enter `y` when a command asks for confirmation.
 
-To take the app down for a while, remove the app and the database. The certificate, the images and the Cognito client secret stay:
+To take the app down for a while, remove the app and the database. The certificate, the images, the Cognito client secret and GitHub Actions' access stay:
 
 ```bash
 npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
@@ -456,11 +485,11 @@ Then remove the subdomain's `CNAME` record from the DNS provider, because the lo
 To remove everything:
 
 ```bash
-npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerImages JobTrackerCertificate
+npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerGitHubAccess JobTrackerImages JobTrackerCertificate
 aws secretsmanager delete-secret --secret-id job-tracker/cognito --force-delete-without-recovery
 ```
 
-Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. To check that the stacks are gone, list the ones that are left:
+Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. On GitHub, delete the `demo` environment (Settings → Environments → `demo` → Delete environment), which deletes its secrets too. To check that the stacks are gone, list the ones that are left:
 
 ```bash
 aws cloudformation describe-stacks --query "Stacks[?starts_with(StackName, 'JobTracker')].StackName" --output text
