@@ -1,6 +1,6 @@
 # ADR 0020: The images are pushed to Amazon ECR, tagged with the Git commit
 
-- Status: Accepted
+- Status: Accepted. The tag became the full commit hash on 11 December 2026: see the amendment at the end
 - Date: 7 December 2026
 
 ## Context
@@ -39,3 +39,12 @@ Option A.
 - If a tag is not in ECR, the tasks that use it cannot start. Both images are pushed before the deployment.
 - Every `cdk` command builds the templates of all the stacks, so the commands for the other stacks must work without a tag.
 - Removing the stack deletes the repositories with the images in them. CDK keeps a repository by default, so the stack says otherwise.
+
+## Amendment, 11 December 2026: the full commit hash
+
+Releases run from GitHub Actions (ADR 0028), which gives the commit as its full 40-character hash, `github.sha`. Both images are now tagged with that full hash instead of the short one.
+
+A short hash has at least 7 characters, and Git makes it longer when 7 would be ambiguous in that clone, so two machines could shorten the same commit differently (Git documentation, `git rev-parse --short`). The full hash is the same string in GitHub Actions, in ECR and in the running task, so the release can check the running task's image by comparing equal strings.
+
+- The workflow uses `$GITHUB_SHA`. The manual steps use `git rev-parse HEAD`.
+- The `ImageTag` parameters accept 7 to 40 characters, so images tagged before this amendment can still be deployed with their short tags.

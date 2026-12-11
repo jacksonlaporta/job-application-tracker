@@ -1,6 +1,6 @@
 # ADR 0022: Checkpoint 3 is deployed from a local computer
 
-- Status: Accepted, for Checkpoint 3 only
+- Status: Replaced by ADR 0028 on 11 December 2026. It applied to Checkpoint 3 only
 - Date: 7 December 2026
 
 ## Context

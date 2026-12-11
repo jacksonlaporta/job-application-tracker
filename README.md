@@ -280,7 +280,7 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, and ADR 0027.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027 and ADR 0028.
 
 ### Setting up the AWS resources
 
@@ -378,7 +378,28 @@ export AWS_PROFILE=<profile>
 
 ### Releasing a version
 
-These steps are the same for the first version and for every later one. Both images are built from `main` and tagged with its latest commit. In a new terminal, choose the AWS CLI profile again with `export AWS_PROFILE=<profile>`, and start from the root of the repository.
+Every push to `main` releases the app. In the CI workflow, the `deploy` job starts once the `check` job has passed for the same commit. It never runs for a pull request. One release runs at a time: a merge during a release waits, and a newer merge replaces the one that waits. The job:
+
+1. builds both images for ARM64, tagged with the full commit hash, and pushes them to Amazon ECR;
+2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is;
+3. deploys `JobTrackerService` with the new tag. If the new version fails its health check, ECS goes back to the previous version, and the job fails;
+4. checks the release: the rollout is complete, the running task uses the image that ECR holds for the commit, and `/health` answers 200 over HTTPS.
+
+The runs are on the repository's Actions page. When a release fails, its last step shows which version the service runs, what `/health` answers, and the service's latest events. The run does not show the containers' logs, because anyone signed in to GitHub can read it. Read them from your computer:
+
+```bash
+aws logs tail /tracker/migrate --since 1h
+aws logs tail /tracker/app --since 1h
+```
+
+The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. [Release by hand](#releasing-by-hand) instead when:
+
+- the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7);
+- `JobTrackerData` was removed. Until a release by hand creates it again, every push to `main` fails at the `deploy` job. The `check` job is not affected.
+
+### Releasing by hand
+
+Use these steps for the first release, when the workflow cannot run, or to release a commit again. Check the Actions page first: a release by hand must not run at the same time as one in GitHub Actions. Both images are built from `main` and tagged with its latest commit. In a new terminal, choose the AWS CLI profile again with `export AWS_PROFILE=<profile>`, and start from the root of the repository.
 
 1. Update `main`:
 
@@ -393,7 +414,7 @@ These steps are the same for the first version and for every later one. Both ima
 2. Build both images:
 
    ```bash
-   TAG=$(git rev-parse --short HEAD)
+   TAG=$(git rev-parse HEAD)
    docker build --platform linux/arm64 --target migrate -t tracker-migrate:$TAG .
    docker build --platform linux/arm64 -t tracker:$TAG .
    ```
@@ -468,7 +489,7 @@ aws cloudformation delete-stack --stack-name JobTrackerCertificate
 aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate && echo "deleted"
 ```
 
-When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again, and release the app again if you removed it.
+When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again. Update `APP_DOMAIN` in the `demo` environment's secrets on GitHub, and [release by hand](#releasing-by-hand) if you removed the app.
 
 ### Removing the AWS resources
 
@@ -480,7 +501,7 @@ To take the app down for a while, remove the app and the database. The certifica
 npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
 ```
 
-Then remove the subdomain's `CNAME` record from the DNS provider, because the load balancer it points to no longer exists. To bring the app back, [release a version](#releasing-a-version): the missing stacks are created again.
+Then remove the subdomain's `CNAME` record from the DNS provider, because the load balancer it points to no longer exists. While the app is down, every push to `main` fails at the `deploy` job. To bring the app back, [release by hand](#releasing-by-hand): the missing stacks are created again.
 
 To remove everything:
 
@@ -539,6 +560,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 
 - `main` is protected: every change goes through a pull request.
 - The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration tests against a PostgreSQL database that the workflow starts.
+- A merge to `main` releases the app to AWS once the same checks pass for the merged commit. See [Releasing a version](#releasing-a-version).
 - Each pull request is reviewed automatically by Claude Code once, when it is opened or marked ready for review, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
 - Pull requests are squash merged, and their branches are deleted automatically.
 
@@ -577,7 +599,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |
 | `.dockerignore`         | Keeps `.env` files, `node_modules`, build output, `infra/` and `docs/` out of the image                         |
 | `docs/`                 | Project documents                                                                                               |
-| `.github/workflows/`    | The CI workflow and the automatic review                                                                        |
+| `.github/workflows/`    | The CI workflow, which also releases `main` to AWS, and the automatic review                                    |
 
 ## Documentation
 

@@ -38,3 +38,112 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:integration
+
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    environment: demo
+    concurrency:
+      group: demo
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-west-2
+      APP_DOMAIN: ${{ secrets.APP_DOMAIN }}
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the images
+        run: |
+          docker build --platform linux/arm64 --target migrate -t "tracker-migrate:$TAG" .
+          docker build --platform linux/arm64 -t "tracker:$TAG" .
+
+      - name: Get AWS credentials
+        id: credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Push the images to Amazon ECR
+        run: |
+          REGISTRY=$(aws ecr describe-repositories --repository-names tracker --query "repositories[0].repositoryUri" --output text | cut -d / -f 1)
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for IMAGE in tracker tracker-migrate; do
+            docker tag "$IMAGE:$TAG" "$REGISTRY/$IMAGE:$TAG"
+            docker push "$REGISTRY/$IMAGE:$TAG"
+          done
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+
+      - name: Install the CDK app
+        working-directory: infra
+        run: npm ci
+
+      - name: Deploy the migration task
+        working-directory: infra
+        run: npx cdk deploy JobTrackerMigration --exclusively --require-approval never --parameters "JobTrackerMigration:ImageTag=$TAG"
+
+      - name: Run the migrations
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          read -r TASK_DEFINITION IMAGE < <(aws ecs describe-task-definition --task-definition tracker-migrate --query "taskDefinition.[taskDefinitionArn, containerDefinitions[0].image]" --output text)
+          [[ "${IMAGE##*:}" == "$TAG" ]] || fail "The migration task uses the image tagged ${IMAGE##*:}, not $TAG."
+          NETWORK=$(aws cloudformation describe-stacks --stack-name JobTrackerMigration --query "Stacks[0].Outputs[?OutputKey=='NetworkConfiguration'].OutputValue" --output text)
+          TASK=$(aws ecs run-task --cluster tracker --task-definition "$TASK_DEFINITION" --launch-type FARGATE --network-configuration "$NETWORK" --query "tasks[0].taskArn" --output text)
+          [[ "$TASK" == arn:* ]] || fail "The migration task did not start."
+          aws ecs wait tasks-stopped --cluster tracker --tasks "$TASK"
+          read -r EXIT_CODE REASON < <(aws ecs describe-tasks --cluster tracker --tasks "$TASK" --query "tasks[0].[containers[0].exitCode, stoppedReason]" --output text)
+          echo "The migration task stopped with exit code $EXIT_CODE: $REASON"
+          [[ "$EXIT_CODE" == 0 ]] || fail "The migrations failed, so the app was not updated. Read why with: aws logs tail /tracker/migrate --since 1h"
+
+      - name: Deploy the app
+        working-directory: infra
+        run: npx cdk deploy JobTrackerService --exclusively --require-approval never --parameters "JobTrackerService:ImageTag=$TAG" 2>&1 | sed -u -E 's/[A-Za-z0-9.-]+\.elb\.amazonaws\.com/<load balancer address>/g'
+
+      - name: Check the release
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          aws ecs wait services-stable --cluster tracker --services tracker
+          read -r ROLLOUT TASK_DEFINITION < <(aws ecs describe-services --cluster tracker --services tracker --query "services[0].deployments[?status=='PRIMARY'] | [0].[rolloutState, taskDefinition]" --output text)
+          IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
+          echo "Rollout: $ROLLOUT. The service's task definition uses the image tagged ${IMAGE##*:}."
+          [[ "$ROLLOUT" == COMPLETED ]] || fail "The rollout is $ROLLOUT, not COMPLETED."
+          [[ "${IMAGE##*:}" == "$TAG" ]] || fail "ECS runs ${IMAGE##*:}, not $TAG: the release was rolled back."
+          DIGEST=$(aws ecr describe-images --repository-name tracker --image-ids "imageTag=$TAG" --query "imageDetails[0].imageDigest" --output text)
+          echo "ECR holds $DIGEST for $TAG."
+          TASKS=$(aws ecs list-tasks --cluster tracker --service-name tracker --desired-status RUNNING --query "taskArns" --output text)
+          [[ -n "$TASKS" && "$TASKS" != None ]] || fail "The service has no running task."
+          while read -r TASK_TASK_DEFINITION STATUS TASK_DIGEST; do
+            echo "A task is $STATUS with the image $TASK_DIGEST."
+            [[ "$TASK_TASK_DEFINITION" == "$TASK_DEFINITION" ]] || fail "A running task uses another task definition."
+            [[ "$STATUS" == RUNNING ]] || fail "A task is $STATUS, not RUNNING."
+            [[ "$TASK_DIGEST" == "$DIGEST" ]] || fail "A running task's image is not the one ECR holds for $TAG."
+          done < <(aws ecs describe-tasks --cluster tracker --tasks $TASKS --query "tasks[].[taskDefinitionArn, lastStatus, containers[0].imageDigest]" --output text)
+          HEALTH=$(curl --silent --output /dev/null --write-out "%{http_code}" --max-time 10 "https://$APP_DOMAIN/health")
+          echo "/health answered $HEALTH over HTTPS."
+          [[ "$HEALTH" == 200 ]] || fail "/health answered $HEALTH, not 200."
+
+      - name: Show what runs after a failed release
+        if: failure() && steps.credentials.outcome == 'success'
+        run: |
+          echo "::error::The release of $TAG failed."
+          TASK_DEFINITION=$(aws ecs describe-services --cluster tracker --services tracker --query "services[0].deployments[?status=='PRIMARY'] | [0].taskDefinition" --output text)
+          IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
+          echo "The service runs the image tagged ${IMAGE##*:}."
+          echo "/health answers $(curl --silent --output /dev/null --write-out "%{http_code}" --max-time 10 "https://$APP_DOMAIN/health")."
+          echo "The service's latest events:"
+          aws ecs describe-services --cluster tracker --services tracker --query "services[0].events[:10].[createdAt, message]" --output text
