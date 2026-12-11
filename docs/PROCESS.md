@@ -246,3 +246,21 @@ Two other messages were misleading. ECS also reported `tasks failed to start`, a
 - After signing in, the application I had created before the failed release was still there.
 
 The app stayed available throughout. ECS keeps the old task until a new one is healthy, so the `7201b7f` task never stopped, and the load balancer recorded no 5XX responses to visitors.
+
+# Process notes: Checkpoint 4
+
+## Before coding
+
+### 1. If the migration task stops with an error, what should the workflow do, and what should users still see?
+
+The `deploy` job stops without retrying, ends as failed, and shows the task's stop reason and the migration's logs from `/tracker/migrate`. The release does not update the service, so the running version keeps serving.
+
+Users see the previous version, without the new change, as long as the failed migration left the schema usable by that version. If it did not, the previous version's queries would fail, while `/health`, which does not query the database, would still answer 200. Neither the load balancer nor ECS would notice and visitors would get errors.
+
+### 2. If the migration succeeds but the new app fails its health check, what does the ECS circuit breaker roll back? What does that mean for the database schema?
+
+The circuit breaker rolls back the ECS service only. It returns to the last completed deployment: the previous task definition, with the previous image and settings. It does not touch the database schema, so after a rollback, the previous version of the app runs against the new schema.
+
+So every migration must keep working with the version before it. A new optional column is safe, because the previous version ignores it.
+
+Undoing a schema change means writing a new migration and releasing it because `prisma migrate deploy` only applies migrations forward.
