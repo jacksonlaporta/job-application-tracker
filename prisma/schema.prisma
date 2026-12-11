@@ -23,6 +23,7 @@ enum Stage {
 
 model Application {
   id        Int      @id @default(autoincrement())
+  test      String   @default(cuid())
   title     String
   company   String
   url       String?
