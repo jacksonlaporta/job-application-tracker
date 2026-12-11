@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/release-on-main]
   pull_request:
 
 jobs:
@@ -38,3 +38,23 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:integration
+
+  deploy:
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Show the runner
+        run: |
+          echo "Commit: $GITHUB_SHA"
+          echo "Branch: $GITHUB_REF_NAME"
+          echo "Architecture: $(uname -m)"
+          docker version --format "Docker: {{.Server.Version}} ({{.Server.Arch}})"
+      - name: Show the release steps
+        run: |
+          echo "1. Get AWS credentials from the role of the demo environment"
+          echo "2. Build tracker and tracker-migrate for linux/arm64, tagged $GITHUB_SHA, and push them to ECR"
+          echo "3. Deploy JobTrackerMigration with the new tag"
+          echo "4. Run the migration task, and stop unless it exits with 0"
+          echo "5. Deploy JobTrackerService with the new tag"
+          echo "6. Check the rollout, the running task's image and /health"
