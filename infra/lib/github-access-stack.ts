@@ -5,6 +5,8 @@ import { Construct } from "constructs";
 
 export interface GitHubAccessStackProps extends cdk.StackProps {
   readonly gitHubRepository: string;
+  readonly gitHubOwnerId: number;
+  readonly gitHubRepositoryId: number;
   readonly gitHubEnvironment: string;
   readonly imageRepositories: ecr.IRepository[];
 }
@@ -24,12 +26,13 @@ export class GitHubAccessStack extends cdk.Stack {
       url: "https://token.actions.githubusercontent.com",
       clientIds: ["sts.amazonaws.com"],
     });
+    const [owner, repository] = props.gitHubRepository.split("/");
     const role = new iam.Role(this, "DeployRole", {
       description: `Releases the app from the ${props.gitHubEnvironment} environment of ${props.gitHubRepository}`,
       assumedBy: new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
         StringEquals: {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": `repo:${props.gitHubRepository}:environment:${props.gitHubEnvironment}`,
+          "token.actions.githubusercontent.com:sub": `repo:${owner}@${props.gitHubOwnerId}/${repository}@${props.gitHubRepositoryId}:environment:${props.gitHubEnvironment}`,
         },
       }),
       maxSessionDuration: cdk.Duration.hours(1),

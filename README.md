@@ -356,7 +356,13 @@ export AWS_PROFILE=<profile>
 
    It prints `0`. If it prints `1`, another project already created the provider: change `infra/lib/github-access-stack.ts` to import it with `iam.OidcProviderNative.fromOidcProviderArn` instead of creating one.
 
-   The role trusts only the `demo` environment of the repository named in `infra/bin/infra.ts`. In a fork, change `gitHubRepository` there first. Then deploy the stack. Enter `y` when the command lists the new IAM permissions:
+   The role trusts only the `demo` environment of the repository set in `infra/bin/infra.ts`: `gitHubRepository`, its name as `<owner>/<repository>`, and `gitHubOwnerId` and `gitHubRepositoryId`, the numeric IDs of the owner and of the repository. GitHub puts both IDs in the tokens of repositories created after 15 July 2026, and of older ones that opted in to immutable subject claims. In a fork, set all three first. The IDs are public:
+
+   ```bash
+   curl -s https://api.github.com/repos/<owner>/<repository> | jq '{gitHubOwnerId: .owner.id, gitHubRepositoryId: .id}'
+   ```
+
+   Then deploy the stack. Enter `y` when the command lists the new IAM permissions:
 
    ```bash
    npx cdk deploy JobTrackerGitHubAccess
@@ -369,7 +375,13 @@ export AWS_PROFILE=<profile>
    aws iam get-role --role-name "${ROLE_ARN##*/}" --query "Role.AssumeRolePolicyDocument.Statement[0].Condition" --output json
    ```
 
-   It shows `sts.amazonaws.com` as the `aud` value, and `repo:<owner>/<repository>:environment:demo` as the `sub` value.
+   It shows `sts.amazonaws.com` as the `aud` value, and `repo:<owner>@<owner ID>/<repository>@<repository ID>:environment:demo` as the `sub` value.
+
+   If a release later fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, compare that `sub` with the subject GitHub sent, which CloudTrail records for each attempt:
+
+   ```bash
+   aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity --max-results 5 --query "Events[].CloudTrailEvent" --output json | jq -r '.[] | fromjson | [.eventTime, (.errorCode // "ok"), .userIdentity.userName] | @tsv'
+   ```
 
 7. Create the `demo` environment on GitHub. In the repository, open Settings → Environments → New environment, enter `demo`, and select Configure environment. The name must match `gitHubEnvironment` in `infra/bin/infra.ts`. Then:
 

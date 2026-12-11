@@ -1,6 +1,6 @@
 # ADR 0027: GitHub Actions reaches AWS through OIDC, with a role that only the `demo` environment can use
 
-- Status: Accepted
+- Status: Accepted. The subject gained the owner's and the repository's IDs on 11 December 2026: see the amendment at the end
 - Date: 11 December 2026
 
 ## Context
@@ -69,3 +69,18 @@ Options A and C.
 - An AWS account holds one OIDC provider per address. Removing this stack removes GitHub's provider for the whole account.
 - Removing the demo includes this stack and the `demo` environment's secrets.
 - Local development does not change. The AWS CLI profile used from the computer keeps its own permissions.
+
+## Amendment, 11 December 2026: the subject includes the owner's and the repository's IDs
+
+The first release failed when it asked AWS for credentials, with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. CloudTrail recorded the subject that GitHub had sent: `repo:jacksonlaporta@8368853/job-application-tracker@1455812727:environment:demo`. Repositories created after 15 July 2026 get an immutable subject, with the numeric ID of the owner and of the repository after their names (GitHub Docs, "OpenID Connect reference", "Immutable subject claims"). The documentation describes no way back to the format without IDs for these repositories, and asks for trust policies that match the format the repository uses.
+
+Two ways to give the stack the IDs:
+
+- One string, `gitHubRepository: "<owner>@<owner ID>/<repository>@<repository ID>"`. For: one line changes. Against: a property named after the repository holds more than its name.
+- The IDs as their own properties. For: each value says what it is. Against: the stack's interface changes.
+
+Decision: the IDs as their own properties. The stack takes `gitHubRepository` (`<owner>/<repository>`), `gitHubOwnerId` and `gitHubRepositoryId`, and the trust policy requires, still with `StringEquals`, `sub` to be `repo:<owner>@<owner ID>/<repository>@<repository ID>:environment:demo`.
+
+- An account or a repository deleted and created again under the same name gets new IDs, so it cannot use the role.
+- The IDs are public: GitHub's API returns them for any public repository, as `owner.id` and `id`. They are not secrets, so they stay in the code, where the trust policy is reviewed.
+- A fork, or this repository after a transfer to another owner, sets its own IDs and deploys the stack again.
