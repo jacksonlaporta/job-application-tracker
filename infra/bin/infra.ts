@@ -3,6 +3,7 @@ import * as cdk from "aws-cdk-lib";
 import { AuthStack } from "../lib/auth-stack";
 import { CertificateStack } from "../lib/certificate-stack";
 import { DataStack } from "../lib/data-stack";
+import { GitHubAccessStack } from "../lib/github-access-stack";
 import { ImagesStack } from "../lib/images-stack";
 import { MigrationStack } from "../lib/migration-stack";
 import { ServiceStack } from "../lib/service-stack";
@@ -16,29 +17,30 @@ if (!appDomain) {
 }
 
 const appUrl = `https://${appDomain}`;
-
 const app = new cdk.App();
-
 const env = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
   region: process.env.CDK_DEFAULT_REGION,
 };
-
 const auth = new AuthStack(app, "JobTrackerAuth", {
   env,
   domainPrefix: "job-tracker-app",
   appUrls: ["http://localhost:3000", appUrl],
 });
-
 const { certificate } = new CertificateStack(app, "JobTrackerCertificate", {
   env,
   appDomain,
 });
-
 const images = new ImagesStack(app, "JobTrackerImages", { env });
 
-const { vpc, database } = new DataStack(app, "JobTrackerData", { env });
+new GitHubAccessStack(app, "JobTrackerGitHubAccess", {
+  env,
+  gitHubRepository: "jacksonlaporta/job-application-tracker",
+  gitHubEnvironment: "demo",
+  imageRepositories: [images.appRepository, images.migrateRepository],
+});
 
+const { vpc, database } = new DataStack(app, "JobTrackerData", { env });
 const { cluster } = new MigrationStack(app, "JobTrackerMigration", {
   env,
   vpc,
