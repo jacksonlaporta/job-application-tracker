@@ -264,3 +264,38 @@ The circuit breaker rolls back the ECS service only. It returns to the last comp
 So every migration must keep working with the version before it. A new optional column is safe, because the previous version ignores it.
 
 Undoing a schema change means writing a new migration and releasing it because `prisma migrate deploy` only applies migrations forward.
+
+## Releases from GitHub Actions
+
+### A failed check skips the release
+
+Before the real `deploy` job, a test version ran on the branch of the release pull request. It needed `check`, ran on the ARM64 runner, had no AWS access, and only printed the release steps.
+
+| Run | Commit | `check` | `deploy` |
+| --- | --- | --- | --- |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48704673110) | `96f3489`, with a lint error | Failed at `npm run lint` | Skipped |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48705291426) | `11a8e2a`, the lint error fixed | Passed | Ran, and reported `aarch64` and Docker for `arm64` |
+
+### The first release
+
+The release of `4746d137d2783b1944efd4609a9bd8613dedfe3f`, the merge of the release pull request: [the successful attempt](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48709980289/attempts/2).
+
+The [first attempt](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48709980289/attempts/1) failed at "Get AWS credentials", with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Nothing had changed in AWS: the images were built but not pushed, and the previous version kept serving.
+
+The error only said that AWS refused GitHub's token. CloudTrail's `AssumeRoleWithWebIdentity` events showed the subject GitHub had sent, `repo:jacksonlaporta@8368853/job-application-tracker@1455812727:environment:demo`, while the role trusted `repo:jacksonlaporta/job-application-tracker:environment:demo`. GitHub adds the owner's and the repository's IDs to the subject of repositories created after 15 July 2026. I added both IDs to the trust policy (ADR 0027), deployed the role from my computer, and re-ran the failed job. The second attempt passed.
+
+### What I checked
+
+| Where | What it showed |
+| --- | --- |
+| GitHub Actions | `check`, then `deploy`, passed for `4746d137…`. The job fails unless the migration task exits with `0`, the rollout is `COMPLETED`, the running task uses the image ECR holds for the commit, and `/health` answers 200 |
+| ECR, `tracker` | Tag `4746d137d2783b1944efd4609a9bd8613dedfe3f`, digest `sha256:ea3886eebb9b5de628ad31e04f6aa9f3b6d7216ae0f0db3c86159c55e59bf622` |
+| ECR, `tracker-migrate` | The same tag, digest `sha256:034d318d65d837467c45c48dd923c88e7eae1a4e0d348238cac058dd1fec67b0` |
+| ECS, the running task | `RUNNING`, image `tracker:4746d137d2783b1944efd4609a9bd8613dedfe3f`, digest `sha256:ea3886ee…`, the same as in ECR |
+| The deployed address | `/health` answered 200 over HTTPS |
+
+I ran `aws ecr describe-images`, `aws ecs describe-tasks` and `curl` from my computer, after the run.
+
+### A change from my first answer
+
+My answer to the first question said the run would show the migration's logs. It does not. Anyone signed in to GitHub can read the run, and Prisma's first log line names the database host, so the run shows the task's exit code and stop reason, and the command that reads the logs (ADR 0028).

@@ -35,8 +35,10 @@ const images = new ImagesStack(app, "JobTrackerImages", { env });
 
 new GitHubAccessStack(app, "JobTrackerGitHubAccess", {
   env,
-  gitHubRepository: "jacksonlaporta/job-application-tracker",
   gitHubEnvironment: "demo",
+  gitHubRepository: "jacksonlaporta/job-application-tracker",
+  gitHubOwnerId: 8368853,
+  gitHubRepositoryId: 1455812727,
   imageRepositories: [images.appRepository, images.migrateRepository],
 });
 
