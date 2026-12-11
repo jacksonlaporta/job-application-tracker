@@ -273,14 +273,14 @@ Before the real `deploy` job, a test version ran on the branch of the release pu
 
 | Run | Commit | `check` | `deploy` |
 | --- | --- | --- | --- |
-| <link to the run> | `96f3489`, with a lint error | Failed at `npm run lint` | Skipped |
-| <link to the run> | `11a8e2a`, the lint error fixed | Passed | Ran, and reported `aarch64` and Docker for `arm64` |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48704673110) | `96f3489`, with a lint error | Failed at `npm run lint` | Skipped |
+| [Run](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48705291426) | `11a8e2a`, the lint error fixed | Passed | Ran, and reported `aarch64` and Docker for `arm64` |
 
 ### The first release
 
-The release of `4746d137d2783b1944efd4609a9bd8613dedfe3f`, the merge of the release pull request: <link to the run>.
+The release of `4746d137d2783b1944efd4609a9bd8613dedfe3f`, the merge of the release pull request: [the successful attempt](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48709980289/attempts/2).
 
-The first attempt failed at "Get AWS credentials", with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Nothing had changed in AWS: the images were built but not pushed, and the previous version kept serving.
+The [first attempt](https://github.com/jacksonlaporta/job-application-tracker/actions/runs/48709980289/attempts/1) failed at "Get AWS credentials", with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Nothing had changed in AWS: the images were built but not pushed, and the previous version kept serving.
 
 The error only said that AWS refused GitHub's token. CloudTrail's `AssumeRoleWithWebIdentity` events showed the subject GitHub had sent, `repo:jacksonlaporta@8368853/job-application-tracker@1455812727:environment:demo`, while the role trusted `repo:jacksonlaporta/job-application-tracker:environment:demo`. GitHub adds the owner's and the repository's IDs to the subject of repositories created after 15 July 2026. I added both IDs to the trust policy (ADR 0027), deployed the role from my computer, and re-ran the failed job. The second attempt passed.
 
