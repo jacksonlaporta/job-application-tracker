@@ -26,7 +26,7 @@ The form to add an application sat above the list, on the same page. More fields
 Option B.
 
 - `/applications/new` adds an application, and `/applications/[id]/edit` edits its job title, company, URL and stage. Both use `app/ui/application-form.tsx`.
-- The list shows the stage as text. The small form that changed it in each row is removed, so there is one place to change an application, and the rows are easier to read.
+- The list shows the stage but does not change it. The small form that changed it in each row is removed, so there is one place to change an application, and the rows are easier to read.
 - The add screen has no stage field: every application starts as Saved.
 
 ## Consequences

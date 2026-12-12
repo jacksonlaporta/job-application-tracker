@@ -32,7 +32,7 @@ export default function DeleteApplicationForm({ id, title, company }: DeleteAppl
     );
 
     return (
-        <form action={formAction}>
+        <form action={formAction} className="contents">
             <input type="hidden" name="id" value={id} />
 
             <button
@@ -44,7 +44,7 @@ export default function DeleteApplicationForm({ id, title, company }: DeleteAppl
                 <span className="sr-only"> {title} at {company}</span>
             </button>
 
-            <p aria-live="polite" className="mt-1 text-sm text-alert">{state.message}</p>
+            <p aria-live="polite" className="basis-full text-sm text-alert not-empty:mt-1 sm:text-right">{state.message}</p>
         </form>
     );
 }

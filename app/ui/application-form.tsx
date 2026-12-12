@@ -37,7 +37,7 @@ export default function ApplicationForm({
 
     return (
         <form action={formAction}
-            className="mt-8 grid gap-5 border border-rule/40 bg-sheet p-5 sm:grid-cols-2 sm:p-6"
+            className="mt-8 grid max-w-3xl gap-5 border border-rule/40 bg-sheet p-5 sm:grid-cols-2 sm:p-6"
         >
             {applicationId !== undefined && (
                 <input type="hidden" name="id" value={applicationId} />

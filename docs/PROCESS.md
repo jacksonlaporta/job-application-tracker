@@ -60,7 +60,7 @@ A database failure can be simulated to check if the app is only showing success 
 
 ### To check during implementation
 
-- My answer 2 describes a separate page and a redirect. The brief asks for one page with the form and the list, so there is no redirect. The list is read from the database on every request, so there is no cache to invalidate either. The Server Action calls `refresh()` from `next/cache`, and Next.js renders the page again in the same response. Confirmed while building the form: after a save, the list shows the new application with no reload.
+- My answer 2 describes a separate page and a redirect. The brief asks for one page with the form and the list, so there is no redirect. The list is read from the database on every request, so there is no cache to invalidate either. The Server Action calls `refresh()` from `next/cache`, and Next.js renders the page again in the same response. Confirmed while building the form: after a save, the list shows the new application with no reload. The form later moved to a page of its own, so the action now redirects to the list, as in my answer (ADR 0029).
 
 ## Manual test results
 
@@ -112,7 +112,7 @@ The tracker page, `/`, is partly prerendered: its static shell is built in advan
 
 I validate every application in the Server Action, and the database enforces the rules that must hold for every write.
 
-The alternatives were to validate only in the app, or only in the database. Validation only in the app protects the form, but not the other ways a row can be written: pgAdmin, a script, a future feature such as the spreadsheet import of Checkpoint 4, or a bug in my own code. Constraints only in the database protect the data, but a constraint error is a message for a developer, not for the person filling in the form, and it arrives one field at a time.
+The alternatives were to validate only in the app, or only in the database. Validation only in the app protects the form, but not the other ways a row can be written: pgAdmin, a script, a future feature such as the CSV import of Checkpoint 5, or a bug in my own code. Constraints only in the database protect the data, but a constraint error is a message for a developer, not for the person filling in the form, and it arrives one field at a time.
 
 So each layer does what it is good at. The Server Action, through `validateApplicationInput` in `app/lib/validation.ts`, trims the job title and the company and rejects them when they are empty, accepts a URL only when it starts with `http://` or `https://`, and returns a message for each field while keeping the values the person typed. The database has `NOT NULL` on the required columns, the `stages` enum, so no other stage can be stored, and two check constraints, `application_title_check` and `application_company_check`, that reject a job title or a company with no visible character (`~ '\S'`). The Prisma 7 schema cannot express check constraints, so they are written in SQL in their own migration, `20261116030439_add_blank_checks`.
 
@@ -124,7 +124,7 @@ How I verified it: checks 3a to 3c above show the app's messages, with no record
 
 I use three AI tools in this project: Claude in a chat, Claude Code for pull request reviews, and the assistant in the Prisma documentation.
 
-- Examples and review. I write the application code and the answers above myself. Claude gives me a complete example in another domain, a list of books, and I adapt it: the validation with its tests, the form with its Server Action, and the change of a status. It also reviews what I write and points out gaps, which I fix by hand. For example, it broke copies of my validation on purpose to show which rules no test was holding.
+- Examples and review. I write the application code and the answers above myself. Claude gives me a complete example in another domain, a list of books, and I adapt it: the validation with its tests, the form with its Server Action, and the change of a status. It also reviews what I write and points out gaps, which I fix by hand. For example, it broke copies of my validation on purpose to show which rules no test was holding. The exception is the pages that add and edit an application, built after Checkpoint 4: Claude wrote them at my request, with their tests. I decided what they do, and asked for changes to the first version: the stage moved from the list to the edit page, and the list shows it in columns, as on the landing page.
 - Set-up and infrastructure, where the assistant wrote the most. It proposed or wrote out the Docker Compose file, the CI workflows, the Prisma schema with the stage enum, the SQL of the two check constraints, the Prisma client set-up file from the Prisma guide, the logger and `instrumentation.ts`. I typed them in, changed what did not fit and ran them.
 - Second opinion. I asked the assistant in the Prisma documentation about check constraints and about each version of my schema.
 - Documents. Claude drafts the README and the notes in this file, and I review them. The four answers under "Before coding" are mine.
@@ -152,7 +152,7 @@ If someone changes their email address, their `sub` stays the same, so their app
 
 The server checks that the request has a valid session and that the application belongs to the signed-in user. There are no roles in this checkpoint, so being authorised means being the owner.
 
-The check follows the order of the request. First, `changeApplicationStage` checks the session itself, because Server Actions are public endpoints, and it takes the user from the session, never from the form. The form only sends the application id and the stage, and the visitor can change both. Then the action passes the user's id to `setApplicationStage`, in the data-access layer, which puts both the application id and the owner in the `where` of the same `updateMany`. There is no separate read before the write, so nothing can change between the check and the update.
+The check follows the order of the request. First, `editApplication`, which saves the stage together with the other fields, checks the session itself, because Server Actions are public endpoints, and it takes the user from the session, never from the form. The form only sends the application id and the fields, the stage among them, and the visitor can change all of them. Then the action passes the user's id to `setApplicationDetails`, in the data-access layer, which puts both the application id and the owner in the `where` of the same `updateMany`. There is no separate read before the write, so nothing can change between the check and the update.
 
 If the application belongs to the other user, the update changes no rows, exactly as for a missing application. The user gets the same "not found" message in both cases, and cannot tell whether someone else's record exists.
 
@@ -197,13 +197,15 @@ The three integration tests are the regression tests for ownership:
 - a user cannot change the stage of another user's application, and its stage stays the same;
 - another user's application gives the same result as a missing application.
 
+These are the results at the end of Checkpoint 2. The stage is now saved with the other fields of an application, so `stage-input.ts` was removed, its rule moved to `validation.ts`, and the three tests became the editing tests listed in `docs/TESTING.md`.
+
 ## One decision I can explain
 
-The stage update checks ownership and changes the row in a single database operation: `setApplicationStage` in `app/lib/applications.ts` calls `updateMany` with both the application id and the signed-in user's id in the `where`, and returns whether the count of changed rows is 1.
+An edit, which includes the stage, checks ownership and changes the row in a single database operation: `setApplicationDetails` in `app/lib/applications.ts` calls `updateMany` with both the application id and the signed-in user's id in the `where`, and returns whether the count of changed rows is 1.
 
 The alternative was to read the application first, check its owner in the code, and then update it by id. That is two operations, and two code paths: one for "missing" and one for "belongs to someone else". Between the read and the write, the row can change or disappear, and if the two paths answer differently, a visitor can tell whether an id exists for another user.
 
-With the owner in the `where`, the database applies the check and the change together, so there is nothing to change in between. A missing application and another user's application both change no rows, so the action gives the same "This application could not be found" result for both, as the brief asks. The owner comes from the session on the server, never from the form, which sends only the application id and the stage.
+With the owner in the `where`, the database applies the check and the change together, so there is nothing to change in between. A missing application and another user's application both change no rows, so the action gives the same "This application could not be found" result for both, as the brief asks. The owner comes from the session on the server, never from the form, which sends only the application id and the fields.
 
 The cost: `updateMany` returns only a count, not the updated row, so the page reads the list again after the change. And the rule depends on every query remembering the owner. The list and the create take the user's id as a parameter too, so a query without an owner stands out in review.
 
