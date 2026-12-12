@@ -1,3 +1,4 @@
+import { Stage } from "../generated/prisma/enums";
 import { parseHttpUrl } from "./http-url";
 
 export type NewApplication = {
@@ -21,6 +22,24 @@ export type RawApplicationInput = {
   company: unknown;
   url: unknown;
 };
+
+export type ApplicationEdit = NewApplication & { stage: Stage };
+
+export type ApplicationEditErrors = ApplicationInputErrors & {
+  stage?: string;
+};
+
+export type ApplicationEditResult =
+  | { ok: true; data: ApplicationEdit }
+  | { ok: false; errors: ApplicationEditErrors };
+
+export type RawApplicationEdit = RawApplicationInput & { stage: unknown };
+
+const stages: readonly string[] = Object.values(Stage);
+
+function isStage(value: unknown): value is Stage {
+  return typeof value === "string" && stages.includes(value);
+}
 
 function cleanText(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -64,4 +83,24 @@ export function validateApplicationInput(
   }
 
   return { ok: true, data: { title, company, url } };
+}
+
+export function validateApplicationEdit(
+  raw: RawApplicationEdit,
+): ApplicationEditResult {
+  const input = validateApplicationInput(raw);
+
+  if (!isStage(raw.stage)) {
+    return {
+      ok: false,
+      errors: {
+        ...(input.ok ? {} : input.errors),
+        stage: "Choose one of the stages in the list",
+      },
+    };
+  }
+
+  return input.ok
+    ? { ok: true, data: { ...input.data, stage: raw.stage } }
+    : input;
 }

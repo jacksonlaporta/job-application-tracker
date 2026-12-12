@@ -52,6 +52,8 @@ export async function readSession() {
   return { id: session.user.id, email: session.user.email };
 }
 
+export type Session = NonNullable<Awaited<ReturnType<typeof readSession>>>;
+
 export async function deleteSession() {
   const cookieStore = await cookies();
   const identifier = cookieStore.get(SESSION_COOKIE)?.value;

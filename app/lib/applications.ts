@@ -1,6 +1,5 @@
 import prisma from "./prisma";
-import { Stage } from "../generated/prisma/enums";
-import { NewApplication } from "./validation";
+import type { ApplicationEdit, NewApplication } from "./validation";
 
 export async function listApplications(userId: number) {
   return prisma.application.findMany({
@@ -9,18 +8,33 @@ export async function listApplications(userId: number) {
   });
 }
 
+export async function findApplication(id: number, userId: number) {
+  return prisma.application.findFirst({
+    where: { id, userId },
+    select: {
+      id: true,
+      title: true,
+      company: true,
+      url: true,
+      stage: true,
+      updatedAt: true,
+    },
+  });
+}
+
 export async function saveApplication(data: NewApplication, userId: number) {
   return prisma.application.create({ data: { ...data, userId } });
 }
 
-export async function setApplicationStage(
+export async function setApplicationDetails(
   id: number,
-  stage: Stage,
+  data: ApplicationEdit,
   userId: number,
 ): Promise<boolean> {
+  const { title, company, url, stage } = data;
   const result = await prisma.application.updateMany({
     where: { id, userId },
-    data: { stage },
+    data: { title, company, url, stage },
   });
 
   return result.count === 1;
