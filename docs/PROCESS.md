@@ -124,7 +124,7 @@ How I verified it: checks 3a to 3c above show the app's messages, with no record
 
 I use three AI tools in this project: Claude in a chat, Claude Code for pull request reviews, and the assistant in the Prisma documentation.
 
-- Examples and review. I write the application code and the answers above myself. Claude gives me a complete example in another domain, a list of books, and I adapt it: the validation with its tests, the form with its Server Action, and the change of a status. It also reviews what I write and points out gaps, which I fix by hand. For example, it broke copies of my validation on purpose to show which rules no test was holding. The exceptions came after Checkpoint 4: Claude wrote the pages that add and edit an application, with their tests, and moved the validation to Zod, both at my request. I decided what the pages do, and asked for changes to the first version: the stage moved from the list to the edit page, and the list shows it in columns, as on the landing page.
+- Examples and review. I write the application code and the answers above myself. Claude gives me a complete example in another domain, a list of books, and I adapt it: the validation with its tests, the form with its Server Action, and the change of a status. It also reviews what I write and points out gaps, which I fix by hand. For example, it broke copies of my validation on purpose to show which rules no test was holding. The exceptions came after Checkpoint 4: Claude wrote the pages that add and edit an application, with their tests, moved the validation to Zod, and wrote the end-to-end tests, all at my request. I decided what the pages do, and asked for changes to the first version: the stage moved from the list to the edit page, and the list shows it in columns, as on the landing page.
 - Set-up and infrastructure, where the assistant wrote the most. It proposed or wrote out the Docker Compose file, the CI workflows, the Prisma schema with the stage enum, the SQL of the two check constraints, the Prisma client set-up file from the Prisma guide, the logger and `instrumentation.ts`. I typed them in, changed what did not fit and ran them.
 - Second opinion. I asked the assistant in the Prisma documentation about check constraints and about each version of my schema.
 - Documents. Claude drafts the README and the notes in this file, and I review them. The four answers under "Before coding" are mine.
@@ -257,7 +257,7 @@ The app stayed available throughout. ECS keeps the old task until a new one is h
 
 ```mermaid
 flowchart TD
-    merge["A pull request is merged into main"] --> check{"check: lint, build, type check, unit and integration tests"}
+    merge["A pull request is merged into main"] --> check{"check: lint, build, type check, unit, integration and end-to-end tests"}
     check -->|fails| skipped["deploy is skipped. The running version keeps serving"]
     check -->|passes| build["deploy starts, in the demo environment, one release at a time. Both images are built for ARM64 and tagged with the commit SHA"]
     build --> role["GitHub's OIDC token is exchanged for the deploy role's credentials"]
