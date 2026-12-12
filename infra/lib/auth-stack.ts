@@ -1,6 +1,7 @@
 import * as cdk from "aws-cdk-lib";
 import * as cognito from "aws-cdk-lib/aws-cognito";
 import { Construct } from "constructs";
+import { loginStyle } from "./login-style";
 
 export interface AuthStackProps extends cdk.StackProps {
   readonly domainPrefix: string;
@@ -60,7 +61,7 @@ export class AuthStack extends cdk.Stack {
       {
         userPoolId: userPool.userPoolId,
         clientId: appClient.userPoolClientId,
-        useCognitoProvidedValues: true,
+        settings: loginStyle,
       },
     );
     style.node.addDependency(domain);
