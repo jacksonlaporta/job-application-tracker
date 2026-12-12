@@ -25,9 +25,7 @@ export default function SignedInLayout({ session, children }: SignedInLayoutProp
             </SiteHeader>
 
             <main className="mx-auto w-full max-w-5xl flex-1 px-5 py-10 sm:px-8 sm:py-14">
-                <div className="max-w-3xl">
-                    <ResetWhenHidden>{children}</ResetWhenHidden>
-                </div>
+                <ResetWhenHidden>{children}</ResetWhenHidden>
             </main>
 
             <SiteFooter />
