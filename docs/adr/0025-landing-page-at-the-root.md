@@ -1,6 +1,6 @@
 # ADR 0025: The root address shows a landing page when signed out, and the tracker when signed in
 
-- Status: Proposed
+- Status: Accepted
 - Date: 10 December 2026
 
 ## Context

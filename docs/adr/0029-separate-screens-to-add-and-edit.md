@@ -1,6 +1,6 @@
 # ADR 0029: Adding and editing an application have their own screens
 
-- Status: Proposed
+- Status: Accepted
 - Date: 12 December 2026
 
 ## Context

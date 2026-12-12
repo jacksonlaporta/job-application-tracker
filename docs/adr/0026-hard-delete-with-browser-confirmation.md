@@ -1,6 +1,6 @@
 # ADR 0026: Deleting an application removes its row, after the browser's confirmation dialog
 
-- Status: Proposed
+- Status: Accepted
 - Date: 10 December 2026
 
 ## Context
@@ -55,7 +55,7 @@ Option A for the row, and option A for the confirmation.
 
 - No migration is needed.
 - A deleted application cannot be restored from the app.
-- An application deleted in one tab still shows in another tab until that tab reloads. Choosing "Update" for it there gives the existing message, "This application could not be found. It may have been removed."
+- An application deleted in one tab still shows in another tab until that tab reloads. Choosing "Delete" for it there gives the message, "This application could not be found. It may have been removed."
 - The dialog's text is plain, and its look and its buttons are the browser's own.
 - The dialog runs in the page's JavaScript. With JavaScript turned off, the tracker is not shown at all, because the page streams it in and needs JavaScript to reveal it, so no delete can be sent without the dialog that way.
 - A form sent in the moment between the list appearing and the page becoming interactive is held, then sent once the page is ready (Next.js documentation, "Mutating data"). React sends a held form straight to the form's action, without running a submit handler. The dialog is in the action, not in a submit handler, so it still appears for a held form.
