@@ -1,6 +1,6 @@
 # ADR 0030: The input of an application is validated with Zod
 
-- Status: Proposed
+- Status: Accepted
 - Date: 12 December 2026
 
 ## Context

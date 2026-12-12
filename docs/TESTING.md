@@ -72,7 +72,7 @@ What a link does with `http:example.com`, stored as typed. It depends on the pag
 | `http://localhost:3000/` | `http://localhost:3000/example.com`: read as a path inside the same site |
 | A page served over https | `http://example.com/` |
 
-Checked in Node with `new URL(text, base)`, which follows the same URL standard as browsers. TODO: confirm in a browser. The `href` form, `http://example.com/`, points to the same place on any page.
+Checked in Node with `new URL(text, base)`, and by following the link in Chrome on both pages. The `href` form, `http://example.com/`, points to the same place on any page.
 
 ## Unit tests: create input
 
@@ -97,12 +97,10 @@ A valid URL comes back in its normalised form, the `href` of the parsed URL: `ht
 - accepts an https URL
 - rejects a URL with any other scheme
 - rejects text that is not a URL
-- edge cases I identified myself, for values submitted outside the form:
-  - TODO
 
 ## Coverage
 
-`npm run test:coverage` runs the tests and measures coverage (`jest --coverage`). TODO: confirm that `collectCoverage` is no longer set in `jest.config.ts`, so that `npm test` and the CI workflow run without it.
+`npm test` runs the unit tests and measures coverage, because `collectCoverage` is set in `jest.config.ts`, so the CI workflow measures it too. `npm run test:coverage` gives the same report.
 
 - The table at the end of the output is the summary: the share of statements, branches, functions and lines that ran, and the numbers of the lines that never ran. A branch is one side of a decision, such as each side of an `if`.
 - The full report is `coverage/lcov-report/index.html`. It shows each file with the lines that never ran marked.
@@ -117,8 +115,6 @@ A valid URL comes back in its normalised form, the `href` of the parsed URL: `ht
 - rejects the stage %p, with `it.each`, for a name outside the four, a name in another case, an empty value, `toString`, `null` and the number 1
 - rejects a wrong field when the stage is valid
 - reports a wrong stage together with the other wrong fields
-- edge cases I identified myself:
-  - TODO
 
 ## Unit tests: application id
 
@@ -136,7 +132,7 @@ Why the id is validated although the database generates it: autoincrement decide
 
 ## Unit tests: http and https addresses
 
-In `app/lib/http-url.test.ts`. `parseHttpUrl`, in `app/lib/http-url.ts`, is used twice: by the create validation, before a URL is saved, and by the list, before a saved URL becomes a link. The second check covers a value written to the database by another route, such as pgAdmin.
+In `app/lib/http-url.test.ts`. `parseHttpUrl`, in `app/lib/http-url.ts`, is used twice: by the validation of both forms, before a URL is saved, and by the list, before a saved URL becomes a link. The second check covers a value written to the database by another route, such as pgAdmin.
 
 - accepts an https and an http address, with `it.each`
 - gives the host name of the address, which the list shows as the link's text
