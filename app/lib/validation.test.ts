@@ -1,4 +1,4 @@
-import { validateApplicationInput } from "./validation";
+import { validateApplicationEdit, validateApplicationInput } from "./validation";
 
 describe("validateApplicationInput", () => {
   it("accepts a company and a job title and returns them trimmed", () => {
@@ -184,6 +184,67 @@ describe("validateApplicationInput", () => {
     expect(result).toEqual({
       ok: false,
       errors: { url: expect.any(String) },
+    });
+  });
+});
+
+describe("validateApplicationEdit", () => {
+  const details = {
+    title: " Software Engineer ",
+    company: "Google",
+    url: "https://example.com/jobs/1",
+  };
+
+  it.each(["Saved", "Applied", "Interview", "Closed"])(
+    "accepts the stage %s, with the other fields trimmed",
+    (stage) => {
+      expect(validateApplicationEdit({ ...details, stage })).toEqual({
+        ok: true,
+        data: {
+          title: "Software Engineer",
+          company: "Google",
+          url: "https://example.com/jobs/1",
+          stage,
+        },
+      });
+    },
+  );
+
+  it.each(["Archived", "applied", "", "toString", null, 1])(
+    "rejects the stage %p",
+    (stage) => {
+      expect(validateApplicationEdit({ ...details, stage })).toEqual({
+        ok: false,
+        errors: { stage: expect.any(String) },
+      });
+    },
+  );
+
+  it("rejects a wrong field when the stage is valid", () => {
+    expect(
+      validateApplicationEdit({ ...details, title: "", stage: "Applied" }),
+    ).toEqual({
+      ok: false,
+      errors: { title: expect.any(String) },
+    });
+  });
+
+  it("reports a wrong stage together with the other wrong fields", () => {
+    expect(
+      validateApplicationEdit({
+        title: "",
+        company: "",
+        url: "example.com",
+        stage: "Archived",
+      }),
+    ).toEqual({
+      ok: false,
+      errors: {
+        title: expect.any(String),
+        company: expect.any(String),
+        url: expect.any(String),
+        stage: expect.any(String),
+      },
     });
   });
 });

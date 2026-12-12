@@ -11,14 +11,14 @@ Test first applies to the code under test, which in Checkpoint 1 is the input va
 
 The page that reads from PostgreSQL is an async Server Component. Jest does not support those, and the Next.js documentation recommends end-to-end tests for them, so the test that could come before the page is an end-to-end test.
 
-In Checkpoint 2, the ownership integration test was written after the feature, not before it. To show that it can fail, I removed `userId` from the `where` in `setApplicationStage`: the test that changes another user's application failed. With `userId` restored, every test passed.
+In Checkpoint 2, the ownership integration test was written after the feature, not before it. To show that it can fail, I removed `userId` from the `where` of the function that changed the stage: the test that changes another user's application failed. With `userId` restored, every test passed. That function is now part of the edit, and its tests are the editing ones below.
 
 ## Levels
 
 | Level | What runs | Example in this project | Tool | Status |
 |---|---|---|---|---|
 | Unit | One function on its own. No database, no browser | A job title made only of spaces is rejected | Jest | Test first |
-| Integration | Server code together with a real PostgreSQL test database. No browser | A user cannot change the stage of another user's application | Jest, with its own configuration | Added in Checkpoint 2, for the ownership rules |
+| Integration | Server code together with a real PostgreSQL test database. No browser | A user cannot edit another user's application, its stage included | Jest, with its own configuration | Added in Checkpoint 2, for the ownership rules |
 | End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | One test of the main flow, written once the features work (task 8) |
 | Manual | The same path as end-to-end, done by hand in the browser and pgAdmin, with the result written down | The completion checklist from the brief | Browser, pgAdmin | Required by the brief; results in `docs/PROCESS.md` |
 
@@ -76,7 +76,7 @@ Checked in Node with `new URL(text, base)`, which follows the same URL standard 
 
 ## Unit tests: create input
 
-The create input has three fields: company, job title and URL. The stage is not one of them. The brief says every application starts as Saved, so nobody submits a stage on create and the database default sets it. The stage is validated when it is updated (next section).
+The create input has three fields: company, job title and URL. The stage is not one of them. The brief says every application starts as Saved, so nobody submits a stage on create and the database default sets it. The stage is validated when an application is edited (see "Unit tests: edit input").
 
 Names only. Each one starts as a failing test.
 
@@ -109,29 +109,22 @@ A valid URL comes back in its normalised form, the `href` of the parsed URL: `ht
 - The report lists only the files that a test imports. 100% for `validation.ts` says nothing about the rest of the app.
 - Coverage shows which lines ran, not which behaviours are checked. Two cases from Checkpoint 1, both with 100%: a copy of the function that stopped at the first wrong field passed the first ten tests, and a copy that turned a missing job title into the text "null" passed the first eleven. With thirteen tests, each of five deliberate breaks is noticed by at least one test: stopping at the first wrong field, turning a missing field into text, returning the URL as typed, accepting any scheme, and not trimming.
 
-## Unit tests: stage update input
+## Unit tests: edit input
 
-The ID arrives as text, from a hidden field. The stage arrives as text, from a select. Nobody types them, but anyone can send other values.
+`validateApplicationEdit`, in `app/lib/validation.ts`, applies the rules of the create input and also checks the stage. The stage arrives as text, from a select. Nobody types it, but anyone can send other values.
 
-- accepts each of the four stages
-- rejects a stage outside the four
-- rejects a stage written in another case
-- rejects the id %s, with `it.each`, for `abc`, `1.5`, `-3` and an empty value
-- rejects the id 0, because the ids start at 1
-- accepts the largest id that a PostgreSQL integer holds, 2147483647
-- rejects the first id above it, 2147483648
-- rejects an id that is not text
-- rejects a missing ID and a missing stage, and reports both
-
-The id is checked by `parseApplicationId`, in `app/lib/application-id.ts`, which the stage change and the delete share.
-
-Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an update arrives in a request, as text, and a request can be written by hand with any value.
+- accepts each of the four stages, with the other fields trimmed
+- rejects the stage %p, with `it.each`, for a name outside the four, a name in another case, an empty value, `toString`, `null` and the number 1
+- rejects a wrong field when the stage is valid
+- reports a wrong stage together with the other wrong fields
 - edge cases I identified myself:
   - TODO
 
 ## Unit tests: application id
 
-In `app/lib/application-id.test.ts`. The delete sends only the id, from a hidden field, so the id check is tested on its own:
+In `app/lib/application-id.test.ts`. `parseApplicationId`, in `app/lib/application-id.ts`, checks the id of an edit and of a delete, which arrives as text from a hidden field, and the id in the address of the edit page.
+
+Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an edit or a delete arrives in a request, as text, and a request can be written by hand with any value.
 
 - accepts a whole number written as text
 - accepts the first id, 1
@@ -160,13 +153,17 @@ They call the data-access functions in `app/lib/applications.ts` directly, so th
 
 In `app/lib/applications.integration.test.ts`:
 
-- a user can change the stage of their own application
-- a user cannot change the stage of another user's application: the result is `false`, and the stage stored in the database stays the same
-- another user's application gives the same result as a missing application
 - a user can delete their own application: the result is `true`, and the row is gone
 - deleting one application leaves the user's other applications
 - a user cannot delete another user's application: the result is `false`, and the row is still there
 - deleting a missing application gives the same result as another user's
+- a user can read the details of their own application
+- another user's application reads the same as a missing application: both give `null`
+- a user can edit their own application, its stage included
+- a user cannot edit another user's application, its stage included: the result is `false`, and the row stays exactly as it was
+- editing a missing application gives the same result as another user's
+
+To show that the reading and editing tests can fail, `userId` was removed from the `where` of `findApplication` and `setApplicationDetails`: the two tests about another user's application failed. With it restored, every test passed.
 
 ### How they run
 
@@ -200,11 +197,11 @@ See the table in `docs/PROCESS.md`. It follows the completion checklist one line
 
 How to reach the cases that the interface does not offer:
 
-- An invalid stage: change the value of an option in the browser's developer tools, then submit.
-- A valid ID with no matching record: with the list open, delete the row in pgAdmin, then change its stage in the page.
+- An invalid stage: on the edit page, change the value of an option in the browser's developer tools, then choose it and save.
+- A valid ID with no matching record: with the edit page open, delete the row in pgAdmin, then save.
 - A database failure during a write: stop the database with `docker compose down`, submit the form, then start it again with `docker compose up -d`.
-- Another user's application: signed in as account B, open the developer tools and find the stage form of one of B's applications. Change the value of its hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and submit. The page says that the application could not be found, and pgAdmin shows A's stage unchanged. The same works for the delete form: after confirming, the page says that the application could not be found, and pgAdmin still shows A's row.
-- A deleted application in another tab: open the tracker in two tabs, delete an application in one, then choose "Update" or "Delete" for it in the other. The page says "This application could not be found. It may have been removed."
+- Another user's application: signed in as account B, open the edit page of one of B's applications and the developer tools. Change the value of the form's hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and save. The page says that the application could not be found, and pgAdmin shows A's row unchanged. The same works for the delete form in the list: after confirming, the page says that the application could not be found, and pgAdmin still shows A's row.
+- A deleted application in another tab: open the tracker in two tabs, delete an application in one, then choose "Delete" for it in the other. The page says "This application could not be found. It may have been removed."
 - An action without a session: open the tracker in two tabs, sign out in one, then submit a form in the other. The page says "Your session has ended. Please sign in again.", and nothing is saved.
 - An expired session: in pgAdmin, set the `expires_at` of your row in `sessions` to a time in the past, then refresh the tracker. The page shows the landing page, and the row is gone.
 - A failed callback: in a signed-out window, open http://localhost:3000/auth/callback directly. The page shows "Sign-in failed. Please try again.", and the window stays signed out.
@@ -218,15 +215,15 @@ How to reach the cases that the interface does not offer:
 - "Sign in or create an account" opens the Cognito sign-in page. After sign-in, `/` shows the tracker, with "Signed in as" and the account's email in the header.
 - "Sign out" returns to `/`, which shows the landing page.
 - The browser tab shows "Job Application Tracker" in both views.
-- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", the three fields, "Add application", then for each application its link, when it has one, its stage list, "Update" and "Delete", then the footer links.
+- Keyboard: pressing Tab reaches every link, field and button in order, and each one shows a visible outline. On the landing page the order is the button, then the footer links. In the tracker it is "Sign out", "Add an application", then for each application its link, when it has one, "Edit" and "Delete", then the footer links.
 - The Accessibility panel shows one `h1` in each view, and the landmarks `banner`, `main` and `contentinfo`. On the landing page, the preview is a table with the caption "Sample applications. The companies are invented.". Each row is headed by a job title and a company, and has "Current stage" under exactly one stage.
 - At 360 px wide in the device toolbar, and at 200% zoom in a desktop window, nothing scrolls sideways in either view. At 360 px, the preview's stage columns show the numbers 1 to 4, and the stage names are listed above the table.
-- With `prefers-color-scheme: dark` emulated in the Rendering panel, both views use the dark colours, all the text stays readable, and the stage lists open in dark colours too.
-- Submitting the form empty shows "Enter the job title" and "Enter the company's name" in the error colour, in both themes.
+- With `prefers-color-scheme: dark` emulated in the Rendering panel, both views use the dark colours, all the text stays readable, and the stage list on the edit page opens in dark colours too.
+- On the add page, submitting the form empty shows "Enter the job title" and "Enter the company's name" in the error colour, in both themes.
 - With `prefers-reduced-motion: reduce` emulated, nothing changes, because nothing on the page moves.
 - The links in the footer open the pages they name.
 - "Delete" opens the browser's dialog, which names the job title and the company. "Cancel" keeps the application, in the list and in pgAdmin, and the focus stays on "Delete". "OK" removes it from both.
-- Keyboard and delete: Tab to a "Delete" button and press Enter, then choose "OK". The message "Deleted" followed by the job title and company appears above the list, with the focus on it and a visible outline. The next Tab reaches the stage list of the first application left.
+- Keyboard and delete: Tab to a "Delete" button and press Enter, then choose "OK". The message "Deleted" followed by the job title and company appears above the list, with the focus on it and a visible outline. The next Tab reaches the first link of the first application left.
 - A delete sent before the page is interactive: in the Network panel, set the throttling to "Slow 4G" and reload. Choose "Delete" as soon as the list appears. The dialog still appears before anything is deleted.
 - In the Accessibility panel, each "Delete" button is named with its application, such as "Delete Data analyst at Brackenfield Rail".
 - An application saved with a URL shows the address's host name under the company, as a link. An arrow after the host name shows that the link opens in a new tab, and it does: the tracker stays open in the first tab. In the Accessibility panel its name is the host name followed by "job posting for", the job title, the company and "opens in a new tab". An application saved without a URL shows no link.

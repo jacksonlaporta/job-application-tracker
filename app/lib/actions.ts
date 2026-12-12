@@ -1,28 +1,32 @@
 "use server";
 
 import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
 import {
+  validateApplicationEdit,
   validateApplicationInput,
-  type ApplicationInputErrors,
+  type ApplicationEditErrors,
 } from "./validation";
 import {
   removeApplication,
   saveApplication,
-  setApplicationStage,
+  setApplicationDetails,
 } from "./applications";
 import { INVALID_ID_MESSAGE, parseApplicationId } from "./application-id";
-import { validateStageChange } from "./stage-input";
 import { logger } from "./logger";
 import { readSession } from "./session";
 
-export type ApplicationFormState = {
-  errors: ApplicationInputErrors;
-  message: string | null;
-  values: { title: string; company: string; url: string };
+export type ApplicationFormValues = {
+  title: string;
+  company: string;
+  url: string;
+  stage?: string;
 };
 
-export type StageFormState = {
+export type ApplicationFormState = {
+  errors: ApplicationEditErrors;
   message: string | null;
+  values: ApplicationFormValues | null;
 };
 
 export type DeleteFormState = {
@@ -33,20 +37,27 @@ function textOf(value: FormDataEntryValue | null): string {
   return typeof value === "string" ? value : "";
 }
 
-export async function createApplication(
-  previousState: ApplicationFormState,
-  formData: FormData,
-): Promise<ApplicationFormState> {
+function readApplicationFields(formData: FormData) {
   const raw = {
     title: formData.get("title"),
     company: formData.get("company"),
     url: formData.get("url"),
   };
-  const values = {
+  const values: ApplicationFormValues = {
     title: textOf(raw.title),
     company: textOf(raw.company),
     url: textOf(raw.url),
   };
+
+  return { raw, values };
+}
+
+export async function createApplication(
+  previousState: ApplicationFormState,
+  formData: FormData,
+): Promise<ApplicationFormState> {
+  const { raw, values } = readApplicationFields(formData);
+
   try {
     const session = await readSession();
 
@@ -74,56 +85,60 @@ export async function createApplication(
     };
   }
 
-  refresh();
-
-  return {
-    errors: {},
-    message: null,
-    values: { title: "", company: "", url: "" },
-  };
+  redirect("/", "replace");
 }
 
-export async function changeApplicationStage(
-  previousState: StageFormState,
+export async function editApplication(
+  previousState: ApplicationFormState,
   formData: FormData,
-): Promise<StageFormState> {
+): Promise<ApplicationFormState> {
   let found: boolean;
 
-  const result = validateStageChange({
-    id: formData.get("id"),
-    stage: formData.get("stage"),
-  });
+  const { raw, values: details } = readApplicationFields(formData);
+  const stage = formData.get("stage");
+  const values: ApplicationFormValues = { ...details, stage: textOf(stage) };
+  const id = parseApplicationId(formData.get("id"));
 
-  if (!result.ok) {
-    return { message: result.errors.stage ?? result.errors.id ?? null };
+  if (id === null) {
+    return { errors: {}, message: INVALID_ID_MESSAGE, values };
   }
-
-  const { id, stage } = result.data;
 
   try {
     const session = await readSession();
 
     if (!session) {
       return {
+        errors: {},
         message: "Your session has ended. Please sign in again.",
+        values,
       };
     }
 
-    found = await setApplicationStage(id, stage, session.id);
+    const result = validateApplicationEdit({ ...raw, stage });
+
+    if (!result.ok) {
+      return { errors: result.errors, message: null, values };
+    }
+
+    found = await setApplicationDetails(id, result.data, session.id);
   } catch (error) {
-    logger.error("application.stage.failed", { error, applicationId: id });
-    return { message: "The stage could not be saved. Please try again." };
+    logger.error("application.edit.failed", { error, applicationId: id });
+    return {
+      errors: {},
+      message: "The changes could not be saved. Please try again.",
+      values,
+    };
   }
 
   if (!found) {
     return {
+      errors: {},
       message: "This application could not be found. It may have been removed.",
+      values,
     };
   }
 
-  refresh();
-
-  return { message: null };
+  redirect("/", "replace");
 }
 
 export async function deleteApplication(

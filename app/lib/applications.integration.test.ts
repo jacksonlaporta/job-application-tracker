@@ -1,4 +1,8 @@
-import { removeApplication, setApplicationStage } from "./applications";
+import {
+  findApplication,
+  removeApplication,
+  setApplicationDetails,
+} from "./applications";
 import prisma from "./prisma";
 
 beforeEach(async () => {
@@ -14,53 +18,6 @@ function createUser(identifier: string) {
     data: { cognitoSub: identifier, email: `${identifier}@example.com` },
   });
 }
-
-test("a user can change the stage of their own application", async () => {
-  const user = await createUser("sub-owner");
-  const application = await prisma.application.create({
-    data: {
-      title: "Software Engineer",
-      company: "Comp1",
-      stage: "Saved",
-      userId: user.id,
-    },
-  });
-
-  expect(await setApplicationStage(application.id, "Interview", user.id)).toBe(
-    true,
-  );
-});
-
-test("a user cannot change the stage of another user's application", async () => {
-  const otherUser = await createUser("sub-other-user");
-  const owner = await createUser("sub-owner");
-  const ownersApplication = await prisma.application.create({
-    data: {
-      title: "Product Manager",
-      company: "Comp2",
-      stage: "Saved",
-      userId: owner.id,
-    },
-  });
-
-  const changed = await setApplicationStage(
-    ownersApplication.id,
-    "Interview",
-    otherUser.id,
-  );
-
-  expect(changed).toBe(false);
-  const stored = await prisma.application.findUniqueOrThrow({
-    where: { id: ownersApplication.id },
-  });
-  expect(stored.stage).toBe("Saved");
-});
-
-test("another user's application gives the same result as a missing application", async () => {
-  const user = await createUser("sub-owner");
-
-  expect(await setApplicationStage(999999, "Interview", user.id)).toBe(false);
-});
 
 test("a user can delete their own application", async () => {
   const user = await createUser("sub-owner");
@@ -122,4 +79,107 @@ test("deleting a missing application gives the same result as another user's", a
   const user = await createUser("sub-owner");
 
   expect(await removeApplication(999999, user.id)).toBe(false);
+});
+
+test("a user can read the details of their own application", async () => {
+  const user = await createUser("sub-owner");
+  const application = await prisma.application.create({
+    data: {
+      title: "Software Engineer",
+      company: "Comp1",
+      url: "https://example.com/jobs/1",
+      stage: "Applied",
+      userId: user.id,
+    },
+  });
+
+  expect(await findApplication(application.id, user.id)).toEqual({
+    id: application.id,
+    title: "Software Engineer",
+    company: "Comp1",
+    url: "https://example.com/jobs/1",
+    stage: "Applied",
+    updatedAt: application.updatedAt,
+  });
+});
+
+test("another user's application reads the same as a missing application", async () => {
+  const otherUser = await createUser("sub-other-user");
+  const owner = await createUser("sub-owner");
+  const ownersApplication = await prisma.application.create({
+    data: { title: "Product Manager", company: "Comp2", userId: owner.id },
+  });
+
+  expect(await findApplication(ownersApplication.id, otherUser.id)).toBeNull();
+  expect(await findApplication(999999, otherUser.id)).toBeNull();
+});
+
+test("a user can edit their own application, its stage included", async () => {
+  const user = await createUser("sub-owner");
+  const application = await prisma.application.create({
+    data: {
+      title: "Sofware Enginer",
+      company: "Comp1",
+      url: "https://example.com/jobs/1",
+      stage: "Applied",
+      userId: user.id,
+    },
+  });
+
+  const edited = await setApplicationDetails(
+    application.id,
+    {
+      title: "Software Engineer",
+      company: "Comp One",
+      url: null,
+      stage: "Interview",
+    },
+    user.id,
+  );
+
+  expect(edited).toBe(true);
+  expect(
+    await prisma.application.findUniqueOrThrow({
+      where: { id: application.id },
+    }),
+  ).toMatchObject({
+    title: "Software Engineer",
+    company: "Comp One",
+    url: null,
+    stage: "Interview",
+    userId: user.id,
+  });
+});
+
+test("a user cannot edit another user's application, its stage included", async () => {
+  const otherUser = await createUser("sub-other-user");
+  const owner = await createUser("sub-owner");
+  const ownersApplication = await prisma.application.create({
+    data: { title: "Product Manager", company: "Comp2", userId: owner.id },
+  });
+
+  const edited = await setApplicationDetails(
+    ownersApplication.id,
+    { title: "Changed", company: "Changed", url: null, stage: "Interview" },
+    otherUser.id,
+  );
+
+  expect(edited).toBe(false);
+  expect(
+    await prisma.application.findUniqueOrThrow({
+      where: { id: ownersApplication.id },
+    }),
+  ).toEqual(ownersApplication);
+});
+
+test("editing a missing application gives the same result as another user's", async () => {
+  const user = await createUser("sub-owner");
+
+  expect(
+    await setApplicationDetails(
+      999999,
+      { title: "Changed", company: "Changed", url: null, stage: "Interview" },
+      user.id,
+    ),
+  ).toBe(false);
 });

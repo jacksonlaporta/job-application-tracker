@@ -1,5 +1,5 @@
+import Link from "next/link";
 import DeleteApplicationForm from "./delete-form";
-import ApplicationStageForm from "./stage-form";
 import { listApplications } from "@/app/lib/applications";
 import { parseHttpUrl } from "@/app/lib/http-url";
 
@@ -9,7 +9,8 @@ export async function ApplicationList({ userId }: { userId: number }) {
     if (applications.length === 0) {
         return (
             <p className="mt-4 border border-rule/40 bg-sheet px-5 py-6 text-graphite">
-                No applications yet. Add the first one with the form above.
+                No applications yet.{" "}
+                <Link href="/applications/new" className="link">Add the first one</Link>.
             </p>
         );
     }
@@ -27,6 +28,9 @@ export async function ApplicationList({ userId }: { userId: number }) {
                         <div className="min-w-0">
                             <p className="font-semibold wrap-break-word">{application.title}</p>
                             <p className="text-sm text-graphite wrap-break-word">{application.company}</p>
+                            <p className="mt-1 text-sm text-graphite">
+                                Stage: <span className="font-semibold text-ink">{application.stage}</span>
+                            </p>
                             {link && (
                                 <p className="mt-1 text-sm">
                                     <a
@@ -57,8 +61,14 @@ export async function ApplicationList({ userId }: { userId: number }) {
                                 </p>
                             )}
                         </div>
-                        <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                            <ApplicationStageForm id={application.id} stage={application.stage} />
+                        <div className="flex items-start gap-x-3">
+                            <Link
+                                href={`/applications/${application.id}/edit`}
+                                className="focus-ring border border-rule px-3 py-1.5 text-sm font-semibold hover:border-ink"
+                            >
+                                Edit
+                                <span className="sr-only"> {application.title} at {application.company}</span>
+                            </Link>
                             <DeleteApplicationForm
                                 id={application.id}
                                 title={application.title}
