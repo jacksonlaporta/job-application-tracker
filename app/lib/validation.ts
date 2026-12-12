@@ -1,106 +1,84 @@
+import { z } from "zod";
 import { Stage } from "../generated/prisma/enums";
 import { parseHttpUrl } from "./http-url";
 
-export type NewApplication = {
-  title: string;
-  company: string;
-  url: string | null;
-};
-
-export type ApplicationInputErrors = {
-  title?: string;
-  company?: string;
-  url?: string;
-};
-
-export type ApplicationInputResult =
-  | { ok: true; data: NewApplication }
-  | { ok: false; errors: ApplicationInputErrors };
-
-export type RawApplicationInput = {
-  title: unknown;
-  company: unknown;
-  url: unknown;
-};
-
-export type ApplicationEdit = NewApplication & { stage: Stage };
-
-export type ApplicationEditErrors = ApplicationInputErrors & {
-  stage?: string;
-};
-
-export type ApplicationEditResult =
-  | { ok: true; data: ApplicationEdit }
-  | { ok: false; errors: ApplicationEditErrors };
-
-export type RawApplicationEdit = RawApplicationInput & { stage: unknown };
-
-const stages: readonly string[] = Object.values(Stage);
-
-function isStage(value: unknown): value is Stage {
-  return typeof value === "string" && stages.includes(value);
+function requiredText(message: string) {
+  return z.string({ error: message }).trim().min(1, { error: message });
 }
 
-function cleanText(value: unknown): string | null {
-  if (typeof value !== "string") {
-    return null;
+const optionalHttpUrl = z
+  .string()
+  .trim()
+  .catch("")
+  .transform((text, context) => {
+    if (text === "") {
+      return null;
+    }
+
+    const parsed = parseHttpUrl(text);
+
+    if (!parsed) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Enter a URL that starts with http:// or https://, such as https://example.com/jobs/123",
+      });
+      return z.NEVER;
+    }
+
+    return parsed.href;
+  });
+
+const newApplicationSchema = z.object({
+  title: requiredText("Enter the job title"),
+  company: requiredText("Enter the company's name"),
+  url: optionalHttpUrl,
+});
+
+const applicationEditSchema = newApplicationSchema.extend({
+  stage: z.enum(Stage, { error: "Choose one of the stages in the list" }),
+});
+
+export type NewApplication = z.infer<typeof newApplicationSchema>;
+
+export type ApplicationEdit = z.infer<typeof applicationEditSchema>;
+
+type FieldErrors<Data> = Partial<Record<keyof Data, string>>;
+
+type ValidationResult<Data> =
+  | { ok: true; data: Data }
+  | { ok: false; errors: FieldErrors<Data> };
+
+export type ApplicationEditErrors = FieldErrors<ApplicationEdit>;
+
+function validate<Data>(
+  schema: z.ZodType<Data>,
+  raw: Record<keyof Data, unknown>,
+): ValidationResult<Data> {
+  const result = schema.safeParse(raw);
+
+  if (result.success) {
+    return { ok: true, data: result.data };
   }
 
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
+  const errors: FieldErrors<Data> = {};
+
+  for (const issue of result.error.issues) {
+    const field = issue.path[0] as keyof Data;
+    errors[field] ??= issue.message;
+  }
+
+  return { ok: false, errors };
 }
 
 export function validateApplicationInput(
-  raw: RawApplicationInput,
-): ApplicationInputResult {
-  const errors: ApplicationInputErrors = {};
-  const title = cleanText(raw.title);
-  const company = cleanText(raw.company);
-  const urlText = cleanText(raw.url);
-  let url: string | null = null;
-
-  if (title === null) {
-    errors.title = "Enter the job title";
-  }
-
-  if (company === null) {
-    errors.company = "Enter the company's name";
-  }
-
-  if (urlText !== null) {
-    const parsed = parseHttpUrl(urlText);
-
-    if (parsed) {
-      url = parsed.href;
-    } else {
-      errors.url =
-        "Enter a URL that starts with http:// or https://, such as https://example.com/jobs/123";
-    }
-  }
-
-  if (title === null || company === null || errors.url !== undefined) {
-    return { ok: false, errors };
-  }
-
-  return { ok: true, data: { title, company, url } };
+  raw: Record<keyof NewApplication, unknown>,
+) {
+  return validate(newApplicationSchema, raw);
 }
 
 export function validateApplicationEdit(
-  raw: RawApplicationEdit,
-): ApplicationEditResult {
-  const input = validateApplicationInput(raw);
-
-  if (!isStage(raw.stage)) {
-    return {
-      ok: false,
-      errors: {
-        ...(input.ok ? {} : input.errors),
-        stage: "Choose one of the stages in the list",
-      },
-    };
-  }
-
-  return input.ok
-    ? { ok: true, data: { ...input.data, stage: raw.stage } }
-    : input;
+  raw: Record<keyof ApplicationEdit, unknown>,
+) {
+  return validate(applicationEditSchema, raw);
 }
