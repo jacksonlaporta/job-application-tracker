@@ -7,7 +7,7 @@
 3. Refactor with the tests green.
 4. Commit. One behaviour per commit where practical.
 
-Test first applies to the code under test, which in Checkpoint 1 is the input validation. The pages, the forms and the database wiring are checked by hand and, once the flow exists, by one end-to-end test.
+Test first applies to the code under test, which in Checkpoint 1 is the input validation. The pages, the forms and the database wiring are checked by hand and by the end-to-end tests.
 
 The page that reads from PostgreSQL is an async Server Component. Jest does not support those, and the Next.js documentation recommends end-to-end tests for them, so the test that could come before the page is an end-to-end test.
 
@@ -19,7 +19,7 @@ In Checkpoint 2, the ownership integration test was written after the feature, n
 |---|---|---|---|---|
 | Unit | One function on its own. No database, no browser | A job title made only of spaces is rejected | Jest | Test first |
 | Integration | Server code together with a real PostgreSQL test database. No browser | A user cannot edit another user's application, its stage included | Jest, with its own configuration | Added in Checkpoint 2, for the ownership rules |
-| End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | One test of the main flow, written once the features work (task 8) |
+| End-to-end | The whole app as a user sees it: a script drives a real browser against the running app and its database | Fill in the form, save, and see the application first in the list | Playwright | The landing page and the main flow, written after the features |
 | Manual | The same path as end-to-end, done by hand in the browser and pgAdmin, with the result written down | The completion checklist from the brief | Browser, pgAdmin | Required by the brief; results in `docs/PROCESS.md` |
 
 Manual checks and end-to-end tests cover the same ground. The difference is who runs them: a person, when they remember to, or a script, on every pull request.
@@ -179,13 +179,20 @@ To show that the reading and editing tests can fail, `userId` was removed from t
 - listing returns only the signed-in user's applications, newest first
 - a database failure returns the error result and never reports success
 
-## End-to-end test (task 8)
+## End-to-end tests
 
-Decision: one test, with Playwright. The project uses Jest for unit and integration tests and Playwright for end-to-end tests.
+With Playwright, in `e2e/`, against the production build and the test database. The choices are in ADR 0031.
 
-- create an application, see it first in the list with the stage Saved, then change its stage to Interview
+- a signed-out visitor sees the landing page and the way to sign in
+- a signed-in user adds an application, sees it first in the list and moves it to Interview. The test adds two applications, because "first" means nothing in a list of one, and reloads the page at the end, to show that the change is stored
 
-It is written after the features, as a safety net for the main flow. The plan is to run it against the production build and a real PostgreSQL, locally and in the CI workflow.
+They were written after the features, as a safety net for the main flow. To show that the second one can fail, the app was broken in three ways, one at a time: the list sorted with the oldest first, the edit leaving the stage out, and the form's button no longer submitting. It failed each time. The third fault passes every Jest test.
+
+How they are written:
+
+- Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
+- `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time.
+- Each test signs in as a new user, so the tests do not depend on each other and can run at the same time.
 
 ## Manual checks
 
@@ -204,7 +211,7 @@ How to reach the cases that the interface does not offer:
 
 ### The landing page and the tracker
 
-`/` shows the landing page when signed out and the tracker when signed in. Neither view has an automated test. They are checked by hand, in the browser's developer tools:
+`/` shows the landing page when signed out and the tracker when signed in. The end-to-end tests cover the main flow. The rest is checked by hand, in the browser's developer tools:
 
 - `npm run build` lists `/` as `◐ (Partial Prerender)`.
 - In a private window, with the database stopped (`docker compose down`), `/` still shows the landing page, because without a session cookie the session is not looked up.

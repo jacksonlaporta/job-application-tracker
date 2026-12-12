@@ -15,7 +15,7 @@ Track job applications in one place: which roles are saved, applied for, at inte
 - Amazon Cognito for sign-in
 - Docker and Amazon ECS, on AWS Fargate, to run the app on AWS
 - AWS CDK, which defines the AWS resources in `infra/`
-- Playwright for an end-to-end test of the main flow (planned)
+- Playwright for an end-to-end test of the main flow
 
 ## Roadmap
 
@@ -51,7 +51,7 @@ The project is built in checkpoints. The last one is an outline and may change.
    cp .env.example .env
    ```
 
-3. Start PostgreSQL. This starts two databases: one for the app, and one for the integration tests:
+3. Start PostgreSQL. This starts two databases: one for the app, and one for the integration and end-to-end tests:
 
    ```bash
    docker compose up -d
@@ -160,7 +160,7 @@ Cognito accepts only an exact match, so when the app runs locally, `APP_URL` mus
 | `TEST_POSTGRES_PASSWORD` | Password for that user                                                                                               |
 | `TEST_POSTGRES_DB`      | The test database, created each time its container starts                                                             |
 | `TEST_POSTGRES_PORT`    | Port on your machine that maps to the test database. Defaults to 5434                                                 |
-| `TEST_DATABASE_URL`     | Connection string used by the integration tests. It must match the `TEST_POSTGRES_` values, and differ from `DATABASE_URL` |
+| `TEST_DATABASE_URL`     | Connection string used by the integration and end-to-end tests. It must match the `TEST_POSTGRES_` values, and differ from `DATABASE_URL` |
 | `APP_URL`               | The address the app runs at, `http://localhost:3000`. The callback and sign-out addresses are built from it            |
 | `COGNITO_ISSUER`        | The user pool's issuer URL, from the `Issuer` output                                                                  |
 | `COGNITO_DOMAIN`        | The managed login domain, from the `ManagedLoginUrl` output                                                           |
@@ -173,7 +173,7 @@ If another PostgreSQL is already listening on port 5432, set `POSTGRES_PORT` to 
 
 The user, password and database name of the app's database are applied only when the data volume is first created. To change them later, reset the database. The test database keeps its data in memory, so it is created again, empty, each time its container starts, and new `TEST_POSTGRES_` values apply at the next start.
 
-The test database has its own user and password, which reach no other database. The integration tests delete data, so they never use the credentials of the app's database.
+The test database has its own user and password, which reach no other database. The integration tests delete data and the end-to-end tests add some, so they never use the credentials of the app's database.
 
 Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the landing page.
 
@@ -186,7 +186,7 @@ Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page 
 | Stop both and keep the app's data          | `docker compose down`                                           |
 | Reset the app's database to empty          | `docker compose down -v`                                        |
 
-Stopping the test database's container deletes its data. The integration tests apply the migrations before they run, so an empty test database needs no other step.
+Stopping the test database's container deletes its data. The integration and the end-to-end tests apply the migrations before they run, so an empty test database needs no other step.
 
 ### Prisma commands
 
@@ -575,7 +575,8 @@ It prints only `JobTrackerAuth`. Three things stay:
 | Unit tests, run again on every change | `npm run test:watch`       |
 | Unit tests with a coverage report     | `npm run test:coverage`    |
 | Integration tests                     | `npm run test:integration` |
-| End-to-end test                       | Not set up yet             |
+| Build, then the end-to-end tests      | `npm run test:e2e`         |
+| End-to-end tests, without a new build | `npx playwright test`      |
 
 The coverage run prints a table and writes the full report to `coverage/`. To read it, open `coverage/lcov-report/index.html` in a browser.
 
@@ -585,6 +586,13 @@ The integration tests run against the test database, the `test-db` service, so i
 - apply the migrations to the test database with `npx prisma migrate deploy`.
 
 Each test empties the tables before it runs. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
+
+The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031.
+
+- After a change in the app, use `npm run test:e2e`: without a new build, the tests run against the previous version.
+- To watch the browser while a test runs, use `npx playwright test --headed`.
+- When a test fails, Playwright keeps a recording of it in `test-results/` and prints its path. Open it with `npx playwright show-trace <path>`.
+- `next start` warns that it "does not work" with `output: "standalone"`. The warning is expected, and the tests run.
 
 ## Two-account demo
 
@@ -602,7 +610,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 ## Development workflow
 
 - `main` is protected: every change goes through a pull request.
-- The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration tests against a PostgreSQL database that the workflow starts.
+- The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration and end-to-end tests against a PostgreSQL database that the workflow starts.
 - A merge to `main` releases the app to AWS once the same checks pass for the merged commit. See [Releasing a version](#releasing-a-version).
 - Each pull request is reviewed automatically by Claude Code once, when it is opened or marked ready for review, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
 - Pull requests are squash merged, and their branches are deleted automatically.
@@ -640,6 +648,8 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `prisma/`               | The database schema and the migrations                                                                          |
 | `infra/`                | A separate AWS CDK app, with its own dependencies: everything the app uses on AWS                               |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
+| `e2e/`                  | The end-to-end tests, and the test session they sign in with                                                    |
+| `playwright.config.ts`  | The configuration of the end-to-end tests                                                                       |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
 | `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |
 | `.dockerignore`         | Keeps `.env` files, `node_modules`, build output, `infra/` and `docs/` out of the image                         |
