@@ -104,6 +104,8 @@ export class ServiceStack extends cdk.Stack {
       certificates: [props.certificate],
     });
 
+    loadBalancer.addRedirect();
+
     listener.addTargets("App", {
       port: 3000,
       protocol: elbv2.ApplicationProtocol.HTTP,
