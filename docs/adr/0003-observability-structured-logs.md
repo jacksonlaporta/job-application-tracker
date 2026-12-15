@@ -37,7 +37,7 @@ One JSON line per event, written to the server's output through one small functi
 
 ## Decision
 
-Option B, in its own pull request before task 5, so that the first code that logs, the Server Action that creates an application, starts on the final format.
+Option B, in its own pull request before the form that creates an application, so that the first code that logs, that form's Server Action, starts on the final format.
 
 - `app/lib/logger.ts`: `logger.info`, `logger.warn` and `logger.error`. Each takes an event name and a context.
 - `instrumentation.ts`, at the project root: `onRequestError` logs the event `request.failed`.

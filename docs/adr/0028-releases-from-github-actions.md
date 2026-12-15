@@ -65,7 +65,7 @@ Up to 100 releases wait, and each merge is released in order.
 
 Options A, D and F.
 
-- `ci.yml` gets a `deploy` job. It needs `check`, and runs only when the event is a push to `main`. It runs on `ubuntu-24.04-arm`, references the `demo` environment (ADR 0027), and is the only job with `id-token: write`. Its concurrency group is `demo`, with `cancel-in-progress: false`, so a running release is never stopped between the migration and the service update.
+- `ci.yml` gets a `deploy` job. It needs `check`, and runs only when the event is a push to `main`. It runs on `ubuntu-24.04-arm`, references the `demo` environment (ADR 0027), and is the only job in `ci.yml` with `id-token: write`. The job of the review workflow also has that permission, for its own action, but the role does not trust its token, which names no environment (ADR 0027). Its concurrency group is `demo`, with `cancel-in-progress: false`, so a running release is never stopped between the migration and the service update.
 - The job builds both images tagged with the commit (ADR 0020), and only then gets credentials from the role. It pushes the images, runs `cdk deploy --exclusively` for `JobTrackerMigration`, runs the migration task, and stops unless its exit code is `0`. Then it runs `cdk deploy --exclusively` for `JobTrackerService`.
 - Both `cdk deploy` commands use `--require-approval never`. The workflow has no terminal to confirm a change to IAM or to a security group, and such a change has already been reviewed in its pull request.
 - It then checks the release, and fails unless:

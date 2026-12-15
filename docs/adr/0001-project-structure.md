@@ -7,7 +7,7 @@
 
 Next.js gives a meaning only to the routing files and folders inside `app/`. Everything else can be organised freely, and its documentation describes more than one valid layout.
 
-Task 3 adds the first files that are not routes: the Prisma client, a data-access function and a list component. They need a home now, because every later file will import them by path.
+The list of applications brings the first files that are not routes: the Prisma client, a data-access function and a list component. They need a home now, because every later file will import them by path.
 
 What is known about the next checkpoints:
 

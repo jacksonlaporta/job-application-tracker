@@ -38,6 +38,6 @@ Option A.
 
 ## Consequences
 
-- A task started without a public IP address cannot pull its image, so it never starts. The migration task is started by hand, so its command must ask for the address.
+- A task started without a public IP address cannot pull its image, so it never starts. The service asks for the address for the app's tasks. The migration task is started by a command, by hand or in the release workflow (ADR 0028), so that command must ask for it: both take it from the `NetworkConfiguration` output of `JobTrackerMigration`.
 - A mistake in a task's security group would expose that task to the internet.
 - Moving to option B later changes the subnets and the routes, not the app or its images.

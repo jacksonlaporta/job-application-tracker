@@ -11,7 +11,7 @@ PostgreSQL refuses to add a required column with no default to a table that has 
 
 The Checkpoint 1 rows are fictional, were created by hand during development, and exist only in my local database. Checkpoint 1 had no accounts, so no owner was ever recorded for them.
 
-The brief asks for a documented treatment of the existing rows, and checklist item 7 asks for it to be verified.
+The brief asks for a documented treatment of the existing rows, and its completion checklist asks for it to be verified.
 
 ## Options
 

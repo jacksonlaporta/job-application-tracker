@@ -41,5 +41,5 @@ Option B.
 - The owner column of `applications` holds the local user id, not the `sub`. The stage update filters on the application id and on that user id.
 - Reading the session also gives the user, through the relation, in the same query.
 - The `sub` is stored once. If the pool is ever replaced, the link between an old `sub` and a new one has to be made by hand, for example through the email, but only in `users`.
-- Deleting a user row deletes that user's sessions with it (`onDelete: Cascade`), decided in pull request 2. A session has no use without its user, and the user is signed out everywhere at once.
-- Deleting a user row also deletes that user's applications (`onDelete: Cascade`), decided in pull request 6. The applications belong to that person, and deleting an account should remove their data rather than leave records with no owner. The app has no way to delete a user yet, so this only applies to a delete made directly in the database.
+- Deleting a user row deletes that user's sessions with it (`onDelete: Cascade`), decided in pull request #20. A session has no use without its user, and the user is signed out everywhere at once.
+- Deleting a user row also deletes that user's applications (`onDelete: Cascade`), decided in pull request #23. The applications belong to that person, and deleting an account should remove their data rather than leave records with no owner. The app has no way to delete a user yet, so this only applies to a delete made directly in the database.

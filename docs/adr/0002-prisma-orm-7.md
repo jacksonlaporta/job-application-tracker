@@ -35,5 +35,5 @@ I switched before applying any migration with version 8, so nothing had to be mi
 
 - The Prisma schema cannot express check constraints, so the two that reject a blank title or company are written by hand in a migration.
 - The client is generated code. It is not committed, and a `postinstall` script generates it after every install.
-- The Prisma CLI reads its settings from `prisma7.config.ts`, which loads `DATABASE_URL` from `.env`.
+- The Prisma CLI reads its settings from `prisma7.config.ts`, which loads `DATABASE_URL` from `.env`. Since ADR 0016, the file takes the connection string from the same function as the app.
 - To revisit: moving to version 8 once it is stable. Prisma publishes a guide for coming from version 7.

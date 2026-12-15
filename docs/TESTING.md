@@ -58,7 +58,7 @@ How the parser reports its answer:
 | `URL.canParse(text)` | Returns `true` | Returns `false` |
 | `URL.parse(text)` | Returns a `URL` object | Returns `null` |
 
-`URL.canParse()` and `URL.parse()` are newer than `new URL()`. They were checked in Node 22, and the project uses Node 24. To confirm with `npm run typecheck`: that the project's TypeScript version knows them.
+`URL.canParse()` and `URL.parse()` are newer than `new URL()`. They were checked in Node 22, and the project uses Node 24. `parseHttpUrl`, in `app/lib/http-url.ts`, uses `new URL()` inside a `try`, and returns `null` when it throws.
 
 What the `URL` object holds:
 
@@ -139,6 +139,26 @@ In `app/lib/http-url.test.ts`. `parseHttpUrl`, in `app/lib/http-url.ts`, is used
 - rejects `javascript:`, `data:`, `ftp:` and `mailto:` addresses, with `it.each`
 - rejects text that is not a full address, with `it.each`, for `example.com/jobs`, `not a url` and an empty value
 
+## Unit tests: database connection string
+
+In `app/lib/database-url.test.ts`. `databaseUrl`, in `app/lib/database-url.ts`, gives the app and the Prisma CLI the same connection string: `DATABASE_URL` when it is set, or one built from the five `DATABASE_` variables of the deployed tasks (ADR 0016, ADR 0018).
+
+- returns `DATABASE_URL` unchanged when it is set
+- returns `undefined` when no database variable is set
+- treats an empty `DATABASE_URL` as not set
+- builds the URL from the separate variables, with the password encoded and TLS required
+- throws an error that names only the missing variables
+
+The test password, `p@ss/w:rd`, contains `@`, `/` and `:`, which would break the connection string if they were not percent-encoded.
+
+## Unit tests: sign-in attempt
+
+In `app/lib/login-attempt.test.ts`. `parseLoginAttempt`, in `app/lib/login-attempt.ts`, reads the short-lived cookie in which `/auth/sign-in` keeps the `state` value and the PKCE verifier, before `/auth/callback` uses them. A visitor can change a cookie, so its value is checked before it is used. When it is not valid, the callback treats the sign-in as failed.
+
+- returns the state and the code verifier of a valid cookie
+- leaves out any other field
+- returns null for %s, with `it.each`, for a missing cookie, an empty cookie, text that is not JSON, a number, `null`, a missing state, a missing code verifier, a state that is not text, an empty state and an empty code verifier
+
 ## Integration tests
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
@@ -192,7 +212,7 @@ How they are written:
 
 - Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
 - `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time.
-- Each test signs in as a new user, so the tests do not depend on each other and can run at the same time.
+- The landing page test runs signed out. The main flow test signs in as a new user, so the tests do not depend on each other and can run at the same time.
 
 ## Manual checks
 
