@@ -271,7 +271,7 @@ The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. 
 
 ## Deploying to AWS
 
-The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. These CDK stacks create it:
+The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. The load balancer also answers plain HTTP, on port 80, only to redirect to the same address over HTTPS. These CDK stacks create it:
 
 | Stack                    | What it creates                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------- |
@@ -283,7 +283,7 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028 and ADR 0032.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032 and ADR 0033.
 
 ### Setting up the AWS resources
 
@@ -488,10 +488,11 @@ Use these steps for the first release, when the workflow cannot run, or to relea
 
    ```bash
    (source ./.env; curl -s -o /dev/null -w "%{http_code}\n" "https://$APP_DOMAIN/health")
+   (source ./.env; curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "http://$APP_DOMAIN/health")
    aws ecs describe-task-definition --task-definition "$(aws ecs describe-services --cluster tracker --services tracker --query "services[0].taskDefinition" --output text)" --query "taskDefinition.containerDefinitions[0].image" --output text
    ```
 
-   The first command prints `200`. The second prints the image, which ends with the tag of this release.
+   The first command prints `200`. The second prints `301`, followed by the same address with `https://`. The third prints the image, which ends with the tag of this release.
 
 The app's logs are in CloudWatch. `aws logs tail /tracker/app --follow` shows them as they arrive.
 
