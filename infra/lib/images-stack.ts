@@ -9,16 +9,24 @@ export class ImagesStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
 
+    const keepRecentImages: ecr.LifecycleRule = {
+      description: "Keep the five most recently pushed images",
+      tagStatus: ecr.TagStatus.ANY,
+      maxImageCount: 5,
+    };
+
     this.appRepository = new ecr.Repository(this, "AppRepository", {
       repositoryName: "tracker",
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       emptyOnDelete: true,
+      lifecycleRules: [keepRecentImages],
     });
 
     this.migrateRepository = new ecr.Repository(this, "MigrateRepository", {
       repositoryName: "tracker-migrate",
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       emptyOnDelete: true,
+      lifecycleRules: [keepRecentImages],
     });
 
     new cdk.CfnOutput(this, "AppRepositoryUri", {

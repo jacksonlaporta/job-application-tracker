@@ -277,13 +277,13 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | ------------------------ | ----------------------------------------------------------------------------------- |
 | `JobTrackerAuth`         | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
 | `JobTrackerCertificate`  | The HTTPS certificate for the app's address                                         |
-| `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images |
+| `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images. Each keeps its five most recently pushed images |
 | `JobTrackerData`         | The network, and the PostgreSQL database on Amazon RDS                              |
 | `JobTrackerMigration`    | The ECS cluster, and the task that applies the database migrations                  |
 | `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027 and ADR 0028.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028 and ADR 0032.
 
 ### Setting up the AWS resources
 
@@ -407,7 +407,7 @@ aws logs tail /tracker/migrate --since 1h
 aws logs tail /tracker/app --since 1h
 ```
 
-The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. [Release by hand](#releasing-by-hand) instead when:
+The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. After a change to another stack, such as the ECR repositories in `JobTrackerImages`, deploy that stack from your computer with `npx cdk deploy <stack>` in `infra/`. [Release by hand](#releasing-by-hand) instead when:
 
 - the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7 of [Releasing by hand](#releasing-by-hand));
 - `JobTrackerData` was removed. Until a release by hand creates it again, every push to `main` fails at the `deploy` job. The `check` job is not affected.
