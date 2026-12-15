@@ -2,7 +2,7 @@
 
 Track job applications in one place: which roles are saved, applied for, at interview or closed.
 
-> Status: updated on 11 December 2026. Checkpoints 1 to 4 are built. Signed out, the root address shows a landing page that explains the app and leads to sign-in. Signed in, it shows the tracker. Each user signs in with Amazon Cognito, and sees, edits and deletes only their own applications. The app runs on AWS, and GitHub Actions releases every merge to `main` once its checks pass. A failed migration stops the release before the app is updated, and a release that fails its health check is rolled back automatically.
+> Status: updated on 15 December 2026. Checkpoints 1 to 4 are built. Signed out, the root address shows a landing page that explains the app and leads to sign-in. Signed in, it shows the tracker. Each user signs in with Amazon Cognito, and sees, edits and deletes only their own applications. The app runs on AWS, and GitHub Actions releases every merge to `main` once its checks pass. A failed migration stops the release before the app is updated, and a release that fails its health check is rolled back automatically.
 
 ## Tech stack
 
@@ -31,7 +31,7 @@ The project is built in checkpoints. The last one is an outline and may change.
 
 ## Requirements
 
-- Node.js 24. The exact version is in `.nvmrc`
+- Node.js 24, the major version set in `.nvmrc`. The production image uses the exact version set in the `Dockerfile`
 - npm
 - Docker, to run PostgreSQL and to build the production image
 - An AWS account and the AWS CLI version 2, to deploy the Cognito user pool and the other AWS resources
@@ -150,6 +150,7 @@ Cognito accepts only an exact match, so when the app runs locally, `APP_URL` mus
 | `POSTGRES_PASSWORD`     | Password for that user                                                                                                |
 | `POSTGRES_DB`           | Database created on first start                                                                                       |
 | `POSTGRES_PORT`         | Port on your machine that maps to PostgreSQL. Defaults to 5432                                                        |
+| `POSTGRES_CONTAINER_NAME` | Name of the app database's container. Optional: defaults to `postgres-dev`                                        |
 | `DATABASE_URL`          | Connection string used by the app. It must match the values above                                                     |
 | `DATABASE_HOST`         | Database host. Read only when `DATABASE_URL` is not set, as in the deployed tasks                                     |
 | `DATABASE_PORT`         | Database port. Read only when `DATABASE_URL` is not set                                                               |
@@ -227,7 +228,7 @@ Both images are tagged with the short hash of the Git commit they were built fro
 3. Create `.env.docker` at the root of the repository, with the six variables the app reads. Copy the values from `.env`, with two differences:
 
    - no quotes around any value, because `docker run --env-file` keeps quotes as part of the value;
-   - `host.docker.internal` instead of `localhost` in `DATABASE_URL`, because inside a container `localhost` is the container itself.
+   - `host.docker.internal` instead of `localhost` in `DATABASE_URL`, with the same port, because inside a container `localhost` is the container itself.
 
    ```
    APP_URL=http://localhost:3000
@@ -235,7 +236,7 @@ Both images are tagged with the short hash of the Git commit they were built fro
    COGNITO_DOMAIN=<as in .env>
    COGNITO_CLIENT_ID=<as in .env>
    COGNITO_CLIENT_SECRET=<as in .env>
-   DATABASE_URL=postgresql://<user>:<password>@host.docker.internal:5433/<database>
+   DATABASE_URL=postgresql://<user>:<password>@host.docker.internal:<port>/<database>
    ```
 
    Git ignores the file, through the `.env*` rule in `.gitignore`, and `.dockerignore` keeps it out of the image.
@@ -246,7 +247,7 @@ Both images are tagged with the short hash of the Git commit they were built fro
    docker run --rm --env-file .env.docker tracker-migrate:$TAG
    ```
 
-   The output names `host.docker.internal:5433`, and ends with `No pending migrations to apply.` when the database is up to date.
+   The output names `host.docker.internal` with the port of `DATABASE_URL`, and ends with `No pending migrations to apply.` when the database is up to date.
 
 5. Start the app from the `runner` image:
 
@@ -408,7 +409,7 @@ aws logs tail /tracker/app --since 1h
 
 The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. [Release by hand](#releasing-by-hand) instead when:
 
-- the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7);
+- the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7 of [Releasing by hand](#releasing-by-hand));
 - `JobTrackerData` was removed. Until a release by hand creates it again, every push to `main` fails at the `deploy` job. The `check` job is not affected.
 
 ### Releasing by hand
@@ -531,7 +532,9 @@ aws cloudformation delete-stack --stack-name JobTrackerCertificate
 aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate && echo "deleted"
 ```
 
-When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again. Update `APP_DOMAIN` in the `demo` environment's secrets on GitHub, and [release by hand](#releasing-by-hand) if you removed the app.
+When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again, and update `APP_DOMAIN` in the `demo` environment's secrets on GitHub.
+
+The next release must be [by hand](#releasing-by-hand), not from the workflow. Its `cdk deploy JobTrackerService` also deploys the stacks that the service depends on, `JobTrackerAuth` among them, which registers the new address's callback and sign-out URLs with Cognito. The workflow deploys only `JobTrackerMigration` and `JobTrackerService`, so after a release from it, Cognito would still expect the old address, and sign-in would fail.
 
 ### Removing the AWS resources
 
@@ -587,7 +590,7 @@ The integration tests run against the test database, the `test-db` service, so i
 
 Each test empties the tables before it runs. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
 
-The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031.
+The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. The test of the main flow signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031.
 
 - After a change in the app, use `npm run test:e2e`: without a new build, the tests run against the previous version.
 - To watch the browser while a test runs, use `npx playwright test --headed`.

@@ -34,7 +34,7 @@ Option A, on the assistant's recommendation.
 
 - The page shows a sign-out form when a session exists. It posts to a Server Action.
 - The action deletes the session row, deletes the cookie, and redirects the browser to the Cognito logout endpoint, with `client_id` and `logout_uri`.
-- `logout_uri` equals the sign-out address registered in the stack, `http://localhost:3000/`, character for character.
+- `logout_uri` is `APP_URL` followed by `/`. It must equal, character for character, a sign-out address registered in the stack: `http://localhost:3000/` locally, and the deployed address since ADR 0024.
 
 ## Consequences
 

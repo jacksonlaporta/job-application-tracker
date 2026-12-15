@@ -45,7 +45,4 @@ Option B.
 ## Confirmed
 
 - The Checkpoint 2 brief, added on 18 November 2026, reuses the Cognito stack in `infra/`.
-
-## To confirm
-
-- The exception for `~/.aws/config`.
+- The exception for `~/.aws/config`: every deployment since Checkpoint 3 uses the named profile, and no other global setting was added.

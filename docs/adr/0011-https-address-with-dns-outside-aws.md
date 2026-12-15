@@ -37,5 +37,5 @@ Option A, with one subdomain of my domain as the app's address.
 - During the first deployment, the validation `CNAME` from ACM is added at the DNS provider while `cdk deploy` waits for the certificate, or the certificate is created first in a stack of its own. The record stays in place afterwards, for renewals.
 - The stack outputs the load balancer's DNS name. After a fresh deployment, the subdomain's record is checked against it.
 - If the domain has `CAA` records, one must allow `amazon.com`, or ACM cannot issue the certificate ([Set up to use ACM](https://docs.aws.amazon.com/acm/latest/userguide/setup-caa.html)).
-- The cleanup after the review removes the subdomain's record, so the name does not point to an address that AWS may give to someone else.
+- Removing the deployed app includes removing the subdomain's record, so the name does not point to an address that AWS may give to someone else.
 - The README lists the two records, so that someone else deploying the app knows what to add at their own DNS provider.

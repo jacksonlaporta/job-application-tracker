@@ -52,8 +52,8 @@ The first suggestion from the assistant was different: drop the Cognito tokens a
 
 ## Consequences
 
-- A cookie holds about 4 KB, and the three tokens together may not fit. Task 3 decides what is kept: at least the refresh token and the claims taken from the checked ID token.
-- Next.js writes cookies only in a Server Action, a Route Handler or Proxy, not while a page renders. Task 3 decides where the renewal runs.
+- A cookie holds about 4 KB, and the three tokens together may not fit. What is kept is decided when the session is built: at least the refresh token and the claims taken from the checked ID token.
+- Next.js writes cookies only in a Server Action, a Route Handler or Proxy, not while a page renders. Where the renewal runs is decided with the session too.
 - A user who is disabled in Cognito keeps access until the short-lived tokens expire, because the app does not ask Cognito on every request. The lifetime of those tokens is the limit of that window.
 - The code in this area needs a checklist and careful manual tests: an altered cookie, an expired token, a revoked refresh token, a callback with the wrong `state`.
 - Moving to a library later would replace the three routes and the session module. The data access layer and the ownership rules would stay.
