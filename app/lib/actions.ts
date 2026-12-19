@@ -20,6 +20,8 @@ export type ApplicationFormValues = {
   title: string;
   company: string;
   url: string;
+  appliedOn: string;
+  notes: string;
   stage?: string;
 };
 
@@ -42,11 +44,15 @@ function readApplicationFields(formData: FormData) {
     title: formData.get("title"),
     company: formData.get("company"),
     url: formData.get("url"),
+    appliedOn: formData.get("appliedOn"),
+    notes: formData.get("notes"),
   };
   const values: ApplicationFormValues = {
     title: textOf(raw.title),
     company: textOf(raw.company),
     url: textOf(raw.url),
+    appliedOn: textOf(raw.appliedOn),
+    notes: textOf(raw.notes),
   };
 
   return { raw, values };

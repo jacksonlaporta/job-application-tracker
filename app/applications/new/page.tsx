@@ -25,7 +25,13 @@ async function NewApplicationContent() {
       </h1>
       <ApplicationForm
         action={createApplication}
-        initialValues={{ title: "", company: "", url: "" }}
+        initialValues={{
+          title: "",
+          company: "",
+          url: "",
+          appliedOn: "",
+          notes: "",
+        }}
         submitLabel="Add application"
       />
     </SignedInLayout>

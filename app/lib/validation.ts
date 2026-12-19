@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Stage } from "../generated/prisma/enums";
 import { parseHttpUrl } from "./http-url";
+import { NOTES_MAX_LENGTH } from "./notes-limit";
 
 function requiredText(message: string) {
   return z.string({ error: message }).trim().min(1, { error: message });
@@ -29,10 +30,50 @@ const optionalHttpUrl = z
     return parsed.href;
   });
 
+const optionalApplicationDay = z
+  .string()
+  .trim()
+  .catch("")
+  .transform((text, context) => {
+    if (text === "") {
+      return null;
+    }
+
+    if (!z.iso.date().safeParse(text).success) {
+      context.addIssue({ code: "custom", message: "Enter a valid date" });
+      return z.NEVER;
+    }
+
+    return new Date(text);
+  });
+
+const optionalNotes = z
+  .string()
+  .catch("")
+  .transform((text, context) => {
+    const notes = text.replaceAll("\r\n", "\n").trim();
+
+    if (notes === "") {
+      return null;
+    }
+
+    if (notes.length > NOTES_MAX_LENGTH) {
+      context.addIssue({
+        code: "custom",
+        message: "Use 5,000 characters or fewer",
+      });
+      return z.NEVER;
+    }
+
+    return notes;
+  });
+
 const newApplicationSchema = z.object({
   title: requiredText("Enter the job title"),
   company: requiredText("Enter the company's name"),
   url: optionalHttpUrl,
+  appliedOn: optionalApplicationDay,
+  notes: optionalNotes,
 });
 
 const applicationEditSchema = newApplicationSchema.extend({

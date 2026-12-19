@@ -38,6 +38,22 @@ What `formData.get(name)` returns:
 | A text field left blank | An empty string |
 | No field with that name | `null` |
 | A file sent under that name | A `File`, not a string |
+| A text area with line breaks, sent by Chrome | A string in which each line break is two characters, `\r\n`, although the browser counts one |
+
+What `new Date(text)` does with a day:
+
+| Text | Result |
+|---|---|
+| `2026-12-19` | 19 December 2026 at midnight UTC, whatever the time zone of the computer |
+| `2026-02-30` | No error: it becomes 2 March 2026, so the day needs its own check before |
+
+What Zod's `z.iso.date()` does:
+
+| Text | Result |
+|---|---|
+| `2026-12-19`, `2028-02-29` | Accepted |
+| `2026-02-30`, `2027-02-29` | Rejected: the day does not exist |
+| `19/12/2026`, `2026-12-19T10:00:00Z`, an empty string | Rejected |
 
 What the built-in URL parser does:
 
@@ -76,7 +92,7 @@ Checked in Node with `new URL(text, base)`, and by following the link in Chrome 
 
 ## Unit tests: create input
 
-The create input has three fields: company, job title and URL. The stage is not one of them. The brief says every application starts as Saved, so nobody submits a stage on create and the database default sets it. The stage is validated when an application is edited (see "Unit tests: edit input").
+The create input has five fields: company, job title, URL, the date of the application and notes. The last three are optional. The stage is not one of them. The brief says every application starts as Saved, so nobody submits a stage on create and the database default sets it. The stage is validated when an application is edited (see "Unit tests: edit input").
 
 Names only. Each one starts as a failing test.
 
@@ -84,19 +100,33 @@ In the test data, an empty string stands for a field left blank in the form, and
 
 A valid URL comes back in its normalised form, the `href` of the parsed URL: `http:example.com` comes back as `http://example.com/`, and `https://www.google.co.uk` gains a final slash. A URL field that is not text is treated as no URL.
 
+A valid date comes back as a `Date` at midnight UTC of that day. Notes come back trimmed, with each line break as one character, and the characters are counted after both changes.
+
 - accepts a company and a job title and returns them trimmed
-- rejects an empty company
-- rejects a null company
-- rejects a company made only of spaces
-- rejects an empty job title
-- rejects a null job title
-- rejects a job title made only of spaces
-- reports every field that is wrong (added after the first ten: no other test notices a function that stops at the first wrong field)
-- accepts a submission with no URL
-- accepts an http URL
-- accepts an https URL
-- rejects a URL with any other scheme
-- rejects text that is not a URL
+- rejects the company %p, with `it.each`, for an empty value, `null` and spaces only
+- rejects the job title %p, with the same three values
+- reports every field that is wrong (no other test notices a function that stops at the first wrong field)
+
+The URL:
+
+- turns an empty value and `null` into `null`
+- accepts an http and an https address
+- rejects any other scheme, and text that is not a URL
+
+The application date:
+
+- turns an empty value and `null` into `null`
+- turns a day into that day at midnight UTC, a 29 February in a leap year included
+- rejects %p, with `it.each`, for two days that do not exist, a day written as `19/12/2026`, a day with a time, and a word
+
+The notes:
+
+- turns %p into `null`, with `it.each`, for an empty value, spaces only, line breaks only and `null`
+- trims the notes and keeps the line breaks inside them
+- turns the line breaks that a browser sends into single characters
+- accepts 5,000 characters, and rejects 5,001
+- leaves the surrounding white space out of the count
+- counts each line break as one character
 
 ## Coverage
 
@@ -111,7 +141,8 @@ A valid URL comes back in its normalised form, the `href` of the parsed URL: `ht
 
 `validateApplicationEdit`, in `app/lib/validation.ts`, applies the rules of the create input and also checks the stage. The stage arrives as text, from a select. Nobody types it, but anyone can send other values.
 
-- accepts each of the four stages, with the other fields trimmed
+- accepts each of the four stages, with the other fields validated
+- turns the optional fields into `null` when they are emptied. `null` matters here: Prisma reads `undefined` as "leave this field alone", and the old value would stay
 - rejects the stage %p, with `it.each`, for a name outside the four, a name in another case, an empty value, `toString`, `null` and the number 1
 - rejects a wrong field when the stage is valid
 - reports a wrong stage together with the other wrong fields
@@ -138,6 +169,14 @@ In `app/lib/http-url.test.ts`. `parseHttpUrl`, in `app/lib/http-url.ts`, is used
 - gives the host name of the address, which the list shows as the link's text
 - rejects `javascript:`, `data:`, `ftp:` and `mailto:` addresses, with `it.each`
 - rejects text that is not a full address, with `it.each`, for `example.com/jobs`, `not a url` and an empty value
+
+## Unit tests: the day of an application
+
+In `app/lib/application-day.test.ts`. `app/lib/application-day.ts` turns the stored date into the text in the list and into the value of the date field. Both use UTC, because Prisma returns the day as midnight UTC: in a time zone behind UTC, local time would show the day before. The tests were also run with the computer's time zone set to Los Angeles.
+
+- writes a day as text, such as 19 December 2026, with `it.each`
+- gives a day back to the date field unchanged, with `it.each`
+- leaves the date field empty when there is no date
 
 ## Unit tests: database connection string
 
@@ -169,6 +208,10 @@ They call the data-access functions in `app/lib/applications.ts` directly, so th
 
 In `app/lib/applications.integration.test.ts`:
 
+- a new application keeps its date and its notes. The day is also read from PostgreSQL as text, to show that it is the same day
+- a new application can have neither a date nor notes
+- the database refuses empty notes, notes made only of white space and 5,001 characters, with `test.each`. These tests write with Prisma directly, because the validation would stop the values first
+- the database accepts notes of 5,000 characters
 - a user can delete their own application: the result is `true`, and the row is gone
 - deleting one application leaves the user's other applications
 - a user cannot delete another user's application: the result is `false`, and the row is still there
@@ -176,10 +219,13 @@ In `app/lib/applications.integration.test.ts`:
 - a user can read the details of their own application
 - another user's application reads the same as a missing application: both give `null`
 - a user can edit their own application, its stage included
+- a user can remove the date and the notes of their own application
 - a user cannot edit another user's application, its stage included: the result is `false`, and the row stays exactly as it was
 - editing a missing application gives the same result as another user's
 
 To show that the reading and editing tests can fail, `userId` was removed from the `where` of `findApplication` and `setApplicationDetails`: the two tests about another user's application failed. With it restored, every test passed.
+
+The tests for the date and the notes were written before the change to `findApplication` and `setApplicationDetails`. The three that read, edit and empty the two fields failed first. The type check does not find that fault: both functions name their fields one by one, and a field left out is not an error.
 
 ### How they run
 
@@ -205,14 +251,15 @@ With Playwright, in `e2e/`, against the production build and the test database. 
 
 - a signed-out visitor sees the landing page and the way to sign in
 - a signed-in user adds an application, sees it first in the list and moves it to Interview. The test adds two applications, because "first" means nothing in a list of one, and reloads the page at the end, to show that the change is stored
+- a signed-in user gives an application a date and notes, changes both and removes both
 
-They were written after the features, as a safety net for the main flow. To show that the second one can fail, the app was broken in three ways, one at a time: the list sorted with the oldest first, the edit leaving the stage out, and the form's button no longer submitting. It failed each time. The third fault passes every Jest test.
+The first two were written after the features, as a safety net for the main flow. To show that the second one can fail, the app was broken in three ways, one at a time: the list sorted with the oldest first, the edit leaving the stage out, and the form's button no longer submitting. It failed each time. The third fault passes every Jest test. The third test failed when the notes field lost its `name`, so that the form no longer sent it, which every Jest test passes too.
 
 How they are written:
 
 - Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
 - `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time.
-- The landing page test runs signed out. The main flow test signs in as a new user, so the tests do not depend on each other and can run at the same time.
+- The landing page test runs signed out. The other two each sign in as a new user, so the tests do not depend on each other and can run at the same time.
 
 ## Manual checks
 
@@ -221,6 +268,7 @@ See the table in `docs/PROCESS.md`. It follows the completion checklist one line
 How to reach the cases that the interface does not offer:
 
 - An invalid stage: on the edit page, change the value of an option in the browser's developer tools, then choose it and save.
+- Notes over the limit: on the add page, remove the `maxlength` attribute of the notes in the browser's developer tools, paste more than 5,000 characters and save. The page shows "Use 5,000 characters or fewer" and keeps the text.
 - A valid ID with no matching record: with the edit page open, delete the row in pgAdmin, then save.
 - A database failure during a write: stop the database with `docker compose down`, submit the form, then start it again with `docker compose up -d`.
 - Another user's application: signed in as account B, open the edit page of one of B's applications and the developer tools. Change the value of the form's hidden `id` input to the id of one of account A's applications, which pgAdmin shows. Choose a stage and save. The page says that the application could not be found, and pgAdmin shows A's row unchanged. The same works for the delete form in the list: after confirming, the page says that the application could not be found, and pgAdmin still shows A's row.

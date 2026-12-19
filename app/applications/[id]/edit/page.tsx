@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { editApplication } from "@/app/lib/actions";
+import { toDayInputValue } from "@/app/lib/application-day";
 import { parseApplicationId } from "@/app/lib/application-id";
 import { findApplication } from "@/app/lib/applications";
 import { readSession } from "@/app/lib/session";
@@ -43,6 +44,8 @@ async function EditApplicationContent({ params }: Pick<EditApplicationPageProps,
           company: application.company,
           url: application.url ?? "",
           stage: application.stage,
+          appliedOn: toDayInputValue(application.appliedOn),
+          notes: application.notes ?? "",
         }}
         submitLabel="Save changes"
       />
