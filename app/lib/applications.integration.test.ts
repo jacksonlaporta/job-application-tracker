@@ -1,6 +1,7 @@
 import {
   findApplication,
   removeApplication,
+  saveApplication,
   setApplicationDetails,
 } from "./applications";
 import prisma from "./prisma";
@@ -18,6 +19,76 @@ function createUser(identifier: string) {
     data: { cognitoSub: identifier, email: `${identifier}@example.com` },
   });
 }
+
+test("a new application keeps its date and its notes", async () => {
+  const user = await createUser("sub-owner");
+
+  const { id } = await saveApplication(
+    {
+      title: "Software Engineer",
+      company: "Comp1",
+      url: null,
+      appliedOn: new Date("2026-12-19"),
+      notes: "Spoke to the recruiter.\nAsked about testing.",
+    },
+    user.id,
+  );
+
+  expect(
+    await prisma.application.findUniqueOrThrow({ where: { id } }),
+  ).toMatchObject({
+    appliedOn: new Date("2026-12-19"),
+    notes: "Spoke to the recruiter.\nAsked about testing.",
+    stage: "Saved",
+  });
+  expect(
+    await prisma.$queryRaw`SELECT applied_on::text AS day FROM applications WHERE id = ${id}`,
+  ).toEqual([{ day: "2026-12-19" }]);
+});
+
+test("a new application can have neither a date nor notes", async () => {
+  const user = await createUser("sub-owner");
+
+  const { id } = await saveApplication(
+    {
+      title: "Software Engineer",
+      company: "Comp1",
+      url: null,
+      appliedOn: null,
+      notes: null,
+    },
+    user.id,
+  );
+
+  expect(
+    await prisma.application.findUniqueOrThrow({ where: { id } }),
+  ).toMatchObject({ appliedOn: null, notes: null });
+});
+
+test.each([
+  ["empty notes", "", "application_notes_check"],
+  ["notes made only of white space", " \n\t ", "application_notes_check"],
+  ["5,001 characters", "a".repeat(5001), "application_notes_length_check"],
+])("the database refuses %s", async (_description, notes, constraint) => {
+  const user = await createUser("sub-owner");
+
+  await expect(
+    prisma.application.create({
+      data: { title: "Designer", company: "Comp4", notes, userId: user.id },
+    }),
+  ).rejects.toThrow(constraint);
+});
+
+test("the database accepts notes of 5,000 characters", async () => {
+  const user = await createUser("sub-owner");
+  const notes = "a".repeat(5000);
+
+  const application = await prisma.application.create({
+    data: { title: "Designer", company: "Comp4", notes, userId: user.id },
+  });
+
+  expect(application.notes).toBe(notes);
+});
 
 test("a user can delete their own application", async () => {
   const user = await createUser("sub-owner");
@@ -89,6 +160,8 @@ test("a user can read the details of their own application", async () => {
       company: "Comp1",
       url: "https://example.com/jobs/1",
       stage: "Applied",
+      appliedOn: new Date("2026-12-19"),
+      notes: "Spoke to the recruiter.",
       userId: user.id,
     },
   });
@@ -99,6 +172,8 @@ test("a user can read the details of their own application", async () => {
     company: "Comp1",
     url: "https://example.com/jobs/1",
     stage: "Applied",
+    appliedOn: new Date("2026-12-19"),
+    notes: "Spoke to the recruiter.",
     updatedAt: application.updatedAt,
   });
 });
@@ -133,6 +208,8 @@ test("a user can edit their own application, its stage included", async () => {
       company: "Comp One",
       url: null,
       stage: "Interview",
+      appliedOn: new Date("2026-12-19"),
+      notes: "Spoke to the recruiter.",
     },
     user.id,
   );
@@ -147,8 +224,44 @@ test("a user can edit their own application, its stage included", async () => {
     company: "Comp One",
     url: null,
     stage: "Interview",
+    appliedOn: new Date("2026-12-19"),
+    notes: "Spoke to the recruiter.",
     userId: user.id,
   });
+});
+
+test("a user can remove the date and the notes of their own application", async () => {
+  const user = await createUser("sub-owner");
+  const application = await prisma.application.create({
+    data: {
+      title: "Software Engineer",
+      company: "Comp1",
+      stage: "Applied",
+      appliedOn: new Date("2026-12-19"),
+      notes: "Spoke to the recruiter.",
+      userId: user.id,
+    },
+  });
+
+  const edited = await setApplicationDetails(
+    application.id,
+    {
+      title: "Software Engineer",
+      company: "Comp1",
+      url: null,
+      stage: "Applied",
+      appliedOn: null,
+      notes: null,
+    },
+    user.id,
+  );
+
+  expect(edited).toBe(true);
+  expect(
+    await prisma.application.findUniqueOrThrow({
+      where: { id: application.id },
+    }),
+  ).toMatchObject({ appliedOn: null, notes: null });
 });
 
 test("a user cannot edit another user's application, its stage included", async () => {
@@ -160,7 +273,14 @@ test("a user cannot edit another user's application, its stage included", async 
 
   const edited = await setApplicationDetails(
     ownersApplication.id,
-    { title: "Changed", company: "Changed", url: null, stage: "Interview" },
+    {
+      title: "Changed",
+      company: "Changed",
+      url: null,
+      stage: "Interview",
+      appliedOn: new Date("2026-12-19"),
+      notes: "Changed",
+    },
     otherUser.id,
   );
 
@@ -178,7 +298,14 @@ test("editing a missing application gives the same result as another user's", as
   expect(
     await setApplicationDetails(
       999999,
-      { title: "Changed", company: "Changed", url: null, stage: "Interview" },
+      {
+        title: "Changed",
+        company: "Changed",
+        url: null,
+        stage: "Interview",
+        appliedOn: null,
+        notes: null,
+      },
       user.id,
     ),
   ).toBe(false);

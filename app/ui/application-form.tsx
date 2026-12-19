@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState, useId } from "react";
 import { Stage } from "@/app/generated/prisma/enums";
 import type { ApplicationFormState, ApplicationFormValues } from "@/app/lib/actions";
+import { NOTES_MAX_LENGTH } from "@/app/lib/notes-limit";
 
 const initialState: ApplicationFormState = {
     errors: {},
@@ -96,6 +97,31 @@ export default function ApplicationForm({
                     {state.errors.stage && <p className={errorClass}>{state.errors.stage}</p>}
                 </div>
             )}
+
+            <div>
+                <label htmlFor={`${fieldId}-applied-on`} className={labelClass}>Date applied (optional)</label>
+                <input
+                    id={`${fieldId}-applied-on`}
+                    name="appliedOn"
+                    type="date"
+                    defaultValue={values.appliedOn}
+                    className={inputClass}
+                />
+                {state.errors.appliedOn && <p className={errorClass}>{state.errors.appliedOn}</p>}
+            </div>
+
+            <div className="sm:col-span-2">
+                <label htmlFor={`${fieldId}-notes`} className={labelClass}>Notes (optional)</label>
+                <textarea
+                    id={`${fieldId}-notes`}
+                    name="notes"
+                    rows={6}
+                    maxLength={NOTES_MAX_LENGTH}
+                    defaultValue={values.notes}
+                    className={inputClass}
+                />
+                {state.errors.notes && <p className={errorClass}>{state.errors.notes}</p>}
+            </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 sm:col-span-2">
                 <button

@@ -17,6 +17,8 @@ export async function findApplication(id: number, userId: number) {
       company: true,
       url: true,
       stage: true,
+      appliedOn: true,
+      notes: true,
       updatedAt: true,
     },
   });
@@ -31,10 +33,10 @@ export async function setApplicationDetails(
   data: ApplicationEdit,
   userId: number,
 ): Promise<boolean> {
-  const { title, company, url, stage } = data;
+  const { title, company, url, stage, appliedOn, notes } = data;
   const result = await prisma.application.updateMany({
     where: { id, userId },
-    data: { title, company, url, stage },
+    data: { title, company, url, stage, appliedOn, notes },
   });
 
   return result.count === 1;

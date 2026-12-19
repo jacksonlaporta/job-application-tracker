@@ -2,6 +2,7 @@ import Link from "next/link";
 import DeleteApplicationForm from "./delete-form";
 import StageSteps from "./stage-steps";
 import { Stage } from "@/app/generated/prisma/enums";
+import { formatDay, toDayInputValue } from "@/app/lib/application-day";
 import { listApplications } from "@/app/lib/applications";
 import { parseHttpUrl } from "@/app/lib/http-url";
 
@@ -47,6 +48,14 @@ export async function ApplicationList({ userId }: { userId: number }) {
                             <div className="min-w-0">
                                 <p className="font-semibold wrap-break-word">{application.title}</p>
                                 <p className="text-sm text-graphite wrap-break-word">{application.company}</p>
+                                {application.appliedOn && (
+                                    <p className="text-sm text-graphite">
+                                        Applied on{" "}
+                                        <time dateTime={toDayInputValue(application.appliedOn)}>
+                                            {formatDay(application.appliedOn)}
+                                        </time>
+                                    </p>
+                                )}
                             </div>
                             <p className="mt-1 flex items-center text-sm text-graphite lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:mt-0">
                                 <span className="min-w-28 lg:sr-only lg:min-w-0">

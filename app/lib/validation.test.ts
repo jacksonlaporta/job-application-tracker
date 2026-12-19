@@ -1,113 +1,43 @@
 import { validateApplicationEdit, validateApplicationInput } from "./validation";
 
+const raw = {
+  title: "Software Engineer",
+  company: "Google",
+  url: "",
+  appliedOn: "",
+  notes: "",
+};
+
+const data = {
+  title: "Software Engineer",
+  company: "Google",
+  url: null,
+  appliedOn: null,
+  notes: null,
+};
+
 describe("validateApplicationInput", () => {
   it("accepts a company and a job title and returns them trimmed", () => {
-    const raw = {
+    const result = validateApplicationInput({
+      ...raw,
       title: "  Software Engineer ",
       company: " Google  ",
-      url: null,
-    };
-
-    const result = validateApplicationInput(raw);
-
-    expect(result).toEqual({
-      ok: true,
-      data: { title: "Software Engineer", company: "Google", url: null },
     });
+
+    expect(result).toEqual({ ok: true, data });
   });
 
-  it("rejects an empty company", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "",
-      url: null,
-    });
-
-    expect(result).toEqual({
+  it.each(["", null, "   "])("rejects the company %p", (company) => {
+    expect(validateApplicationInput({ ...raw, company })).toEqual({
       ok: false,
       errors: { company: expect.any(String) },
     });
   });
 
-  it("rejects a null company", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: null,
-      url: null,
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      errors: { company: expect.any(String) },
-    });
-  });
-
-  it("rejects a company made only of spaces", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "   ",
-      url: null,
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      errors: { company: expect.any(String) },
-    });
-  });
-
-  it("rejects an empty job title", () => {
-    const result = validateApplicationInput({
-      title: "",
-      company: "Google",
-      url: null,
-    });
-
-    expect(result).toEqual({
+  it.each(["", null, "   "])("rejects the job title %p", (title) => {
+    expect(validateApplicationInput({ ...raw, title })).toEqual({
       ok: false,
       errors: { title: expect.any(String) },
-    });
-  });
-
-  it("rejects a null job title", () => {
-    const result = validateApplicationInput({
-      title: null,
-      company: "Google",
-      url: null,
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      errors: { title: expect.any(String) },
-    });
-  });
-
-  it("rejects a job title made only of spaces", () => {
-    const result = validateApplicationInput({
-      title: "   ",
-      company: "Google",
-      url: null,
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      errors: { title: expect.any(String) },
-    });
-  });
-
-  it("accepts a submission with no URL", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "Google",
-      url: "",
-    });
-
-    expect(result).toEqual({
-      ok: true,
-      data: {
-        title: "Software Engineer",
-        company: "Google",
-        url: null,
-      },
     });
   });
 
@@ -115,7 +45,9 @@ describe("validateApplicationInput", () => {
     const result = validateApplicationInput({
       title: "",
       company: "",
-      url: null,
+      url: "example.com",
+      appliedOn: "2026-02-30",
+      notes: "a".repeat(5001),
     });
 
     expect(result).toEqual({
@@ -123,67 +55,142 @@ describe("validateApplicationInput", () => {
       errors: {
         title: expect.any(String),
         company: expect.any(String),
+        url: expect.any(String),
+        appliedOn: expect.any(String),
+        notes: expect.any(String),
       },
     });
   });
 
-  it("accepts an http URL", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "Google",
-      url: " http://www.google.co.uk ",
+  describe("the URL", () => {
+    it.each(["", null])("turns %p into null", (url) => {
+      expect(validateApplicationInput({ ...raw, url })).toEqual({
+        ok: true,
+        data: { ...data, url: null },
+      });
     });
 
-    expect(result).toEqual({
-      ok: true,
-      data: {
-        title: "Software Engineer",
-        company: "Google",
-        url: "http://www.google.co.uk/",
-      },
-    });
-  });
-
-  it("accepts an https URL", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "Google",
-      url: " https://www.google.co.uk ",
+    it.each([
+      [" http://www.google.co.uk ", "http://www.google.co.uk/"],
+      [" https://www.google.co.uk ", "https://www.google.co.uk/"],
+    ])("accepts %p", (url, expected) => {
+      expect(validateApplicationInput({ ...raw, url })).toEqual({
+        ok: true,
+        data: { ...data, url: expected },
+      });
     });
 
-    expect(result).toEqual({
-      ok: true,
-      data: {
-        title: "Software Engineer",
-        company: "Google",
-        url: "https://www.google.co.uk/",
-      },
+    it.each([" ftp://google.co.uk ", "google.co.uk"])("rejects %p", (url) => {
+      expect(validateApplicationInput({ ...raw, url })).toEqual({
+        ok: false,
+        errors: { url: expect.any(String) },
+      });
     });
   });
 
-  it("rejects a URL with any other scheme", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "Google",
-      url: " ftp://google.co.uk ",
+  describe("the application date", () => {
+    it.each(["", null])("turns %p into null", (appliedOn) => {
+      expect(validateApplicationInput({ ...raw, appliedOn })).toEqual({
+        ok: true,
+        data: { ...data, appliedOn: null },
+      });
     });
 
-    expect(result).toEqual({
-      ok: false,
-      errors: { url: expect.any(String) },
+    it.each([
+      ["2026-12-19", "2026-12-19T00:00:00.000Z"],
+      ["2028-02-29", "2028-02-29T00:00:00.000Z"],
+    ])("turns %p into that day at midnight UTC", (appliedOn, expected) => {
+      expect(validateApplicationInput({ ...raw, appliedOn })).toEqual({
+        ok: true,
+        data: { ...data, appliedOn: new Date(expected) },
+      });
+    });
+
+    it.each([
+      "2026-02-30",
+      "2027-02-29",
+      "19/12/2026",
+      "2026-12-19T10:00",
+      "yesterday",
+    ])("rejects %p", (appliedOn) => {
+      expect(validateApplicationInput({ ...raw, appliedOn })).toEqual({
+        ok: false,
+        errors: { appliedOn: expect.any(String) },
+      });
     });
   });
 
-  it("rejects text that is not a URL", () => {
-    const result = validateApplicationInput({
-      title: "Software Engineer",
-      company: "Google",
-      url: "google.co.uk",
+  describe("the notes", () => {
+    it.each(["", "   ", " \r\n\t\n ", null])("turns %p into null", (notes) => {
+      expect(validateApplicationInput({ ...raw, notes })).toEqual({
+        ok: true,
+        data: { ...data, notes: null },
+      });
     });
 
-    expect(result).toEqual({
-      ok: false,
-      errors: { url: expect.any(String) },
+    it("trims the notes and keeps the line breaks inside them", () => {
+      const result = validateApplicationInput({
+        ...raw,
+        notes: "  First call.\n\nAsked about testing.\n ",
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        data: { ...data, notes: "First call.\n\nAsked about testing." },
+      });
+    });
+
+    it("turns the line breaks that a browser sends into single characters", () => {
+      const result = validateApplicationInput({
+        ...raw,
+        notes: "First call.\r\nSecond call.",
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        data: { ...data, notes: "First call.\nSecond call." },
+      });
+    });
+
+    it("accepts 5,000 characters", () => {
+      const notes = "a".repeat(5000);
+
+      expect(validateApplicationInput({ ...raw, notes })).toEqual({
+        ok: true,
+        data: { ...data, notes },
+      });
+    });
+
+    it("rejects 5,001 characters", () => {
+      const notes = "a".repeat(5001);
+
+      expect(validateApplicationInput({ ...raw, notes })).toEqual({
+        ok: false,
+        errors: { notes: expect.any(String) },
+      });
+    });
+
+    it("leaves the surrounding white space out of the count", () => {
+      const notes = "a".repeat(5000);
+
+      expect(
+        validateApplicationInput({ ...raw, notes: `  ${notes}\r\n` }),
+      ).toEqual({
+        ok: true,
+        data: { ...data, notes },
+      });
+    });
+
+    it("counts each line break as one character", () => {
+      const result = validateApplicationInput({
+        ...raw,
+        notes: `${"a\r\n".repeat(2499)}aa`,
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        data: { ...data, notes: `${"a\n".repeat(2499)}aa` },
+      });
     });
   });
 });
@@ -193,10 +200,12 @@ describe("validateApplicationEdit", () => {
     title: " Software Engineer ",
     company: "Google",
     url: "https://example.com/jobs/1",
+    appliedOn: "2026-12-19",
+    notes: " Spoke to the recruiter. ",
   };
 
   it.each(["Saved", "Applied", "Interview", "Closed"])(
-    "accepts the stage %s, with the other fields trimmed",
+    "accepts the stage %s, with the other fields validated",
     (stage) => {
       expect(validateApplicationEdit({ ...details, stage })).toEqual({
         ok: true,
@@ -204,11 +213,20 @@ describe("validateApplicationEdit", () => {
           title: "Software Engineer",
           company: "Google",
           url: "https://example.com/jobs/1",
+          appliedOn: new Date("2026-12-19T00:00:00.000Z"),
+          notes: "Spoke to the recruiter.",
           stage,
         },
       });
     },
   );
+
+  it("turns the optional fields into null when they are emptied", () => {
+    expect(validateApplicationEdit({ ...raw, stage: "Applied" })).toEqual({
+      ok: true,
+      data: { ...data, stage: "Applied" },
+    });
+  });
 
   it.each(["Archived", "applied", "", "toString", null, 1])(
     "rejects the stage %p",
@@ -235,6 +253,8 @@ describe("validateApplicationEdit", () => {
         title: "",
         company: "",
         url: "example.com",
+        appliedOn: "19/12/2026",
+        notes: "a".repeat(5001),
         stage: "Archived",
       }),
     ).toEqual({
@@ -243,6 +263,8 @@ describe("validateApplicationEdit", () => {
         title: expect.any(String),
         company: expect.any(String),
         url: expect.any(String),
+        appliedOn: expect.any(String),
+        notes: expect.any(String),
         stage: expect.any(String),
       },
     });
