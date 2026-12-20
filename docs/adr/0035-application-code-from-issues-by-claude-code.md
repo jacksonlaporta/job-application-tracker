@@ -5,7 +5,7 @@
 
 ## Context
 
-Until now the author wrote all application code by hand. Claude Code reviewed each pull request, and an assistant wrote the infrastructure code at the author's request (ADR 0005).
+Until now the author wrote the application code by hand, apart from the changes that `docs/PROCESS.md` lists under "AI usage", which an assistant wrote at the author's request. Claude Code reviewed each pull request, and an assistant wrote the infrastructure code at the author's request (ADR 0005).
 
 The repository already has what is needed to check a second writer:
 
@@ -23,9 +23,9 @@ So the question is which changes Claude Code may write, and who checks them.
 
 ## Options
 
-### A. The author keeps writing all application code by hand
+### A. The author writes all application code by hand
 
-- For: the author has typed every line, and knows it.
+- For: the author types every line, and knows it.
 - Against: the checks that would let a second writer work safely already run on every pull request, and stay unused. The author's time goes to typing, not to stating the task and checking the result.
 
 ### B. Claude Code writes every change from an issue, in every folder
@@ -57,4 +57,4 @@ Option C.
 - Nothing in GitHub enforces the list of folders. It is an instruction, and the author's review is what catches a change outside it.
 - The automatic review of a pull request is also done by Claude Code, in a session that has not seen the code being written. It catches what a fresh reading catches, and it can share the writer's blind spots.
 - Merging still starts a release (ADR 0028).
-- The application code merged before this record was written by hand.
+- The application code merged before this record did not follow this route.
