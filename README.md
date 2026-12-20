@@ -390,10 +390,15 @@ export AWS_PROFILE=<profile>
 
    - Under Deployment branches and tags, choose Selected branches and tags, and add a rule for the branch `main`. A workflow run on any other branch cannot use the environment, so it cannot get the role's credentials.
    - Under Environment secrets, add `AWS_ROLE_ARN`, with the value that `echo "$ROLE_ARN"` prints, and `APP_DOMAIN`, with the value in `infra/.env`. Only jobs that name the `demo` environment receive them, and GitHub hides their values in the run logs.
+   - Under Deployment protection rules, select Required reviewers, add your own account, and select Save protection rules. Leave Prevent self-review unselected: in a repository with one maintainer, the person who merges is the person who approves. Each release then waits for an approval (ADR 0036).
 
 ### Releasing a version
 
-Every push to `main` releases the app. In the CI workflow, the `deploy` job starts once the `check` job has passed for the same commit. It never runs for a pull request. One release runs at a time: a merge during a release waits, and a newer merge replaces the one that waits. The job:
+Every push to `main` starts a release. In the CI workflow, the `deploy` job follows the `check` job for the same commit, and never runs for a pull request. One release runs at a time: a merge during a release waits, and a newer merge replaces the one that waits.
+
+A release waits for an approval before it changes anything (ADR 0036). Once `check` has passed, the run shows that `deploy` is waiting for a review. Open the run on the repository's Actions page, select Review deployments, tick `demo`, and select Approve and deploy. To stop the release, select Reject instead: the run fails, the running version keeps serving, and the commit goes out with the next approved release. When more than one release waits, reject the older ones and approve the newest, which contains their changes.
+
+Once approved, the job:
 
 1. builds both images for ARM64, tagged with the full commit hash, and pushes them to Amazon ECR;
 2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is. Before the next release, follow [After a failed migration](#after-a-failed-migration);
@@ -616,7 +621,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 - Claude Code writes the changes to the application code and its tests from a GitHub issue that states the goal and how the result will be checked. The author reviews and merges every pull request. The database schema, `infra/`, the workflows and the configuration files are outside that route: the author makes or supervises each change to them (ADR 0035).
 - `main` is protected: every change goes through a pull request.
 - The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration and end-to-end tests against a PostgreSQL database that the workflow starts.
-- A merge to `main` releases the app to AWS once the same checks pass for the merged commit. See [Releasing a version](#releasing-a-version).
+- A merge to `main` releases the app to AWS once the same checks pass for the merged commit and the author approves the release (ADR 0036). See [Releasing a version](#releasing-a-version).
 - Each pull request is reviewed automatically by Claude Code once, when it is opened or marked ready for review, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge.
 - Pull requests are squash merged, and their branches are deleted automatically.
 
