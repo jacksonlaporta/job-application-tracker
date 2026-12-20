@@ -613,10 +613,11 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 
 ## Development workflow
 
+- Claude Code writes the changes to the application code and its tests from a GitHub issue that states the goal and how the result will be checked. The author reviews and merges every pull request. The database schema, `infra/`, the workflows and the configuration files are outside that route: the author makes or supervises each change to them (ADR 0035).
 - `main` is protected: every change goes through a pull request.
 - The CI workflow must pass before merging. It runs the lint, the production build, the type check, the unit tests, and the integration and end-to-end tests against a PostgreSQL database that the workflow starts.
 - A merge to `main` releases the app to AWS once the same checks pass for the merged commit. See [Releasing a version](#releasing-a-version).
-- Each pull request is reviewed automatically by Claude Code once, when it is opened or marked ready for review, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge, and any fix is written by hand.
+- Each pull request is reviewed automatically by Claude Code once, when it is opened or marked ready for review, through a GitHub Actions workflow, and read by its author. The review is advisory: it never blocks a merge.
 - Pull requests are squash merged, and their branches are deleted automatically.
 
 ## How it works
