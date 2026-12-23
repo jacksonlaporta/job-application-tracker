@@ -21,6 +21,14 @@ enum Stage {
   @@map("stages")
 }
 
+enum ImportState {
+  InProgress
+  Finished
+  Refused
+
+  @@map("import_states")
+}
+
 model Application {
   id        Int       @id @default(autoincrement())
   title     String
@@ -30,11 +38,32 @@ model Application {
   stage     Stage     @default(Saved)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId    Int       @map("user_id")
+  import    Import?   @relation(fields: [importId, userId], references: [id, userId], onDelete: Restrict)
+  importId  Int?      @map("import_id")
+  rowNumber Int?      @map("row_number")
   appliedOn DateTime? @map("applied_on") @db.Date
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
+  @@unique([importId, rowNumber])
   @@map("applications")
+}
+
+model Import {
+  id           Int           @id @default(autoincrement())
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       Int           @map("user_id")
+  fileKey      String        @unique @map("file_key")
+  state        ImportState   @default(InProgress)
+  rowCount     Int?          @map("row_count")
+  fileProblems Json?         @map("file_problems")
+  invalidRows  Json?         @map("invalid_rows")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  applications Application[]
+
+  @@unique([id, userId])
+  @@map("imports")
 }
 
 model Session {
@@ -56,6 +85,7 @@ model User {
 
   sessions     Session[]
   applications Application[]
+  imports      Import[]
 
   @@map("users")
 }

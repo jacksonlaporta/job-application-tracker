@@ -306,7 +306,7 @@ In `app/lib/login-attempt.test.ts`. `parseLoginAttempt`, in `app/lib/login-attem
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
 
-They call the data-access functions in `app/lib/applications.ts` directly, so the Server Actions stay thin.
+They call the data-access functions in `app/lib/applications.ts` directly, so the Server Actions stay thin. The tests of the imports write with Prisma directly instead, because no function in the app writes an import yet: they check the database's own rules.
 
 ### Written
 
@@ -331,13 +331,68 @@ To show that the reading and editing tests can fail, `userId` was removed from t
 
 The tests for the date and the notes were written before the change to `findApplication` and `setApplicationDetails`. The three that read, edit and empty the two fields failed first. The type check does not find that fault: both functions name their fields one by one, and a field left out is not an error.
 
+In `app/lib/imports.integration.test.ts`, the rules of ADR 0038. A test that expects a refusal checks the name of the constraint in the error, so that another constraint cannot pass for it.
+
+A row saved twice:
+
+- the database refuses the same row of the same import saved twice, and the import keeps one application for that row
+- the database accepts two rows of the same import
+- the database accepts the same row number in two imports
+- the database accepts two applications with neither an import nor a row number
+- the database refuses an application with %s, with `test.each`, for an import and no row number, and a row number and no import
+
+The owner and deleting:
+
+- the database refuses a row of an import that another user owns
+- the database refuses to delete an import that has applications, and the import and its application stay
+- deleting a user deletes their imports and the applications of those imports, and leaves another user's
+
+The imports table:
+
+- a new import is in progress, with its owner and its file key, and no row count and no reason
+- a new import written in SQL is in progress too
+- the database refuses a second import with the same file key, from %s, with `test.each`, for the same user and another user
+- the state check accepts %s, with `test.each`, for a finished import with a row count of 1 and of 1,000, and a refused import with only file problems and with only invalid rows
+- the state check refuses %s, with `test.each`, for ten imports that fill the wrong columns for their state
+- a refused import keeps %s exactly as readCsvRows gives them, with `test.each`, for its file problems and its invalid rows
+
+These tests were written against the new schema, so each was seen failing on the test database with one rule changed at a time, and passing again once the rule was put back:
+
+| The rule changed | The tests that failed |
+|---|---|
+| The unique index on the import and the row number removed | the same row of the same import: the second save was accepted |
+| The same index on the import only | two rows of the same import |
+| The same index on the row number only | the same row number in two imports |
+| The same index with `NULLS NOT DISTINCT` | two applications with neither an import nor a row number |
+| `application_import_row_check` removed | both applications with one of the two columns: each was accepted |
+| The composite foreign key removed | a row of an import that another user owns: it was accepted |
+| The composite foreign key with `ON DELETE CASCADE` | deleting an import that has applications: the delete was accepted |
+| The owner key of `imports` with `ON DELETE RESTRICT` | deleting a user: the delete was refused by `imports_user_id_fkey` |
+| The database's default state set to `Refused`, with the state check removed | a new import written in SQL: its state was `Refused` |
+| The schema's default state set to `Refused`, and the client generated again | a new import: its state was `Refused` |
+| The unique index on the file key removed | both cases of a second import with the same file key |
+| A state check that allows only 2 to 999 rows and needs both reasons | the four accepted states |
+| The state check removed | the ten refused states: each was accepted |
+| The two reason columns as `VARCHAR(40)` | both refused imports: the reasons were too long to keep |
+
+### Facts behind the import tests
+
+Checked on the test database with Prisma ORM 7.10.1.
+
+| The input | What happens |
+|---|---|
+| `prisma.import.create()` with no state, while the database's default is another state | The import has the schema's default, `InProgress`: Prisma sends the default itself. The database's default applies only to a row written another way, such as SQL, so a separate test writes one in SQL |
+| The two reason columns as `TEXT` instead of JSONB | The reasons still come back unchanged through Prisma, which turns the JSON into text and back. The round-trip test shows that the reasons are kept, not that the columns are JSONB |
+| A unique or a foreign key violation | Prisma's error names the constraint, as in "Unique constraint failed on the constraint: `applications_import_id_row_number_key`" |
+| A check constraint violation | Prisma's error quotes PostgreSQL's message, which names the constraint |
+
 ### How they run
 
 - `npm run test:integration` runs every `app/**/*.integration.test.ts` file. `npm test` skips those files, so the unit tests still run without a database.
 - They use a separate PostgreSQL server, the `test-db` service in `compose.yaml`, with its own user and password, so the test credentials reach no other database. Its data is held in memory (`tmpfs`), so the database is empty each time its container starts. Its connection string is `TEST_DATABASE_URL`. The reasons are in ADR 0012.
 - Before any test runs, `jest.integration.global-setup.ts` refuses to start when `TEST_DATABASE_URL` is missing or equals `DATABASE_URL`, because the tests delete data. Then it applies the migrations to the test database with `npx prisma migrate deploy`.
 - `jest.integration.setup.ts` points `DATABASE_URL` at the test database before each test file loads, so the app's own Prisma client connects there.
-- Each test deletes every user before it runs. Sessions and applications are deleted with their user, so every test starts from empty tables.
+- Each test deletes every user before it runs. Sessions, applications and imports are deleted with their user, so every test starts from empty tables.
 - The files run one at a time (`maxWorkers: 1`), so two files never empty the same tables at once.
 - Jest runs with Node's `--experimental-vm-modules` flag. Prisma 7's generated client loads its query engine from an ES module, and Jest loads an ES module from a CommonJS test only with that flag (Jest documentation, "ECMAScript Modules"). Each run prints an `ExperimentalWarning`, which is expected.
 - The CI workflow follows the same rule: it starts a PostgreSQL 18 service container that holds only the `tracker_test` database and is removed when the job ends, and runs the integration tests after the unit tests.
