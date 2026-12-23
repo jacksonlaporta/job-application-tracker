@@ -9,6 +9,7 @@ export async function signInAsNewUser(context: BrowserContext) {
   const identifier = randomBytes(32).toString("base64url");
   const identifierHash = createHash("sha256").update(identifier).digest("hex");
   const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });
+  let userId: number;
 
   await client.connect();
 
@@ -17,9 +18,10 @@ export async function signInAsNewUser(context: BrowserContext) {
       "INSERT INTO users (cognito_sub, email) VALUES ($1, $2) RETURNING id",
       [name, `${name}@example.com`],
     );
+    userId = users.rows[0].id;
     await client.query(
       "INSERT INTO sessions (identifier_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 hour')",
-      [identifierHash, users.rows[0].id],
+      [identifierHash, userId],
     );
   } finally {
     await client.end();
@@ -35,4 +37,6 @@ export async function signInAsNewUser(context: BrowserContext) {
       sameSite: "Lax",
     },
   ]);
+
+  return userId;
 }

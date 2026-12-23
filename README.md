@@ -14,6 +14,7 @@ Track job applications in one place: which roles are saved, applied for, at inte
 - csv-parse to read the rows of a CSV file, for the planned import
 - Jest for unit tests, and for integration tests against a PostgreSQL test database
 - Amazon Cognito for sign-in
+- The AWS SDK for JavaScript, to sign the uploads of CSV files to Amazon S3
 - Docker and Amazon ECS, on AWS Fargate, to run the app on AWS
 - AWS CDK, which defines the AWS resources in `infra/`
 - Playwright for end-to-end tests of the main flows
@@ -168,6 +169,7 @@ Cognito accepts only an exact match, so when the app runs locally, `APP_URL` mus
 | `COGNITO_DOMAIN`        | The managed login domain, from the `ManagedLoginUrl` output                                                           |
 | `COGNITO_CLIENT_ID`     | The app client's ID, from the `ClientId` output                                                                       |
 | `COGNITO_CLIENT_SECRET` | The app client's secret. Read with the AWS CLI, never committed                                                       |
+| `IMPORTS_BUCKET`        | The S3 bucket that CSV files are uploaded to. Empty locally. On AWS, `JobTrackerService` sets it from `JobTrackerImports` |
 
 When `DATABASE_URL` is not set, the connection string is built from the five `DATABASE_` variables, with TLS required (ADR 0016, ADR 0018). Set all five or none: with only some of them, the app and the Prisma commands stop with an error that names the missing ones.
 
@@ -178,6 +180,8 @@ The user, password and database name of the app's database are applied only when
 The test database has its own user and password, which reach no other database. The integration tests delete data and the end-to-end tests add some, so they never use the credentials of the app's database.
 
 Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the landing page.
+
+Leave `IMPORTS_BUCKET` empty locally. The import page, `/imports/new`, then says "Importing from a CSV file is not available here." and shows no file field. Files are uploaded only from the deployed app, and the bucket's CORS rule does not name `http://localhost:3000` (ADR 0040).
 
 ### Database commands
 
@@ -270,6 +274,8 @@ Both images are tagged with the short hash of the Git commit they were built fro
 
 The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. Chrome and Firefox accept `Secure` cookies on `http://localhost`.
 
+`.env.docker` has no `IMPORTS_BUCKET`, so `/imports/new` says that importing is not available, as in local development.
+
 ## Deploying to AWS
 
 The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. The load balancer also answers plain HTTP, on port 80, only to redirect to the same address over HTTPS. These CDK stacks create it:
@@ -279,13 +285,13 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerAuth`         | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
 | `JobTrackerCertificate`  | The HTTPS certificate for the app's address                                         |
 | `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images. Each keeps its five most recently pushed images |
-| `JobTrackerImports`      | The S3 bucket for uploaded CSV files, which deletes each file after 7 days, and the import queue on Amazon SQS, with its dead-letter queue. Nothing uses them yet |
+| `JobTrackerImports`      | The S3 bucket for uploaded CSV files, which deletes each file after 7 days and whose CORS rule names the app's address, and the import queue on Amazon SQS, with its dead-letter queue. The app uploads to the bucket. Nothing reads the queue yet |
 | `JobTrackerData`         | The network, and the PostgreSQL database on Amazon RDS                              |
 | `JobTrackerMigration`    | The ECS cluster, and the task that applies the database migrations                  |
 | `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033 and ADR 0039.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033, ADR 0039 and ADR 0040.
 
 ### Setting up the AWS resources
 
@@ -424,7 +430,22 @@ aws logs tail /tracker/migrate --since 1h
 aws logs tail /tracker/app --since 1h
 ```
 
-The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. After a change to another stack, such as the ECR repositories in `JobTrackerImages`, deploy that stack from your computer with `npx cdk deploy <stack>` in `infra/`. [Release by hand](#releasing-by-hand) instead when:
+The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. After a change to another stack, such as the ECR repositories in `JobTrackerImages`, deploy that stack from your computer with `npx cdk deploy <stack>` in `infra/`.
+
+When the merged change touches a stack that `JobTrackerService` reads, deploy that stack before you approve the release. `infra/cdk.json` makes CDK pass values between stacks as weak references: the producing stack publishes outputs whose names start with `PublishOutput`, and the consuming stack reads them with `Fn::GetStackOutput`. A release that deploys the service before those outputs exist fails. `JobTrackerImports` is one of these stacks: the service reads the bucket's name and ARN from it. After a merge that changes it, wait until the release asks for its approval. Then, from the root of the repository, after `export AWS_PROFILE=<profile>`, update `main` and deploy the stack. With an older `main`, the deploy would send the stack without the change, and the release would fail:
+
+```bash
+git switch main
+git pull
+cd infra
+npx cdk deploy JobTrackerImports
+BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+aws s3api get-bucket-cors --bucket "$BUCKET" --output json
+```
+
+`CORSRules` holds one rule. Its `AllowedMethods` is `POST` alone, and its `AllowedOrigins` is the app's address alone, such as `https://jobs.example.com`. Then approve the release.
+
+[Release by hand](#releasing-by-hand) instead when:
 
 - the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7 of [Releasing by hand](#releasing-by-hand));
 - `JobTrackerData` was removed. Until a release by hand creates it again, every push to `main` fails at the `deploy` job. The `check` job is not affected.
@@ -552,7 +573,7 @@ aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate
 
 When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again, and update `APP_DOMAIN` in the `demo` environment's secrets on GitHub.
 
-The next release must be [by hand](#releasing-by-hand), not from the workflow. Its `cdk deploy JobTrackerService` also deploys the stacks that the service depends on, `JobTrackerAuth` among them, which registers the new address's callback and sign-out URLs with Cognito. The workflow deploys only `JobTrackerMigration` and `JobTrackerService`, so after a release from it, Cognito would still expect the old address, and sign-in would fail.
+The next release must be [by hand](#releasing-by-hand), not from the workflow. Its `cdk deploy JobTrackerService` also deploys the stacks that the service depends on, which `npx cdk list --show-dependencies` lists. Three of them hold the app's address. `JobTrackerCertificate` already holds the new one, from steps 1 to 3. The other two still hold the old one until they are deployed again: `JobTrackerAuth`, whose deploy registers the new address's callback and sign-out URLs with Cognito, and `JobTrackerImports`, whose deploy names it in the bucket's CORS rule, the only origin allowed to read S3's answer to an upload. The workflow deploys only `JobTrackerMigration` and `JobTrackerService`. After a release from it, Cognito would still expect the old address, so sign-in would fail, and the import page could not read S3's answers. After the release by hand, check the CORS rule with `aws s3api get-bucket-cors`, as in [Releasing a version](#releasing-a-version).
 
 ### Removing the AWS resources
 
@@ -613,7 +634,7 @@ The integration tests run against the test database, the `test-db` service, so i
 
 Each test empties the tables before it runs. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
 
-The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test of the tracker signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031.
+The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test of the tracker signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031. The app under test also gets a fake bucket and fake AWS credentials from `e2e/fake-aws.ts`, and the upload tests answer in S3's place, so no file reaches AWS and no AWS account is needed. An exported `AWS_PROFILE` makes no difference: the test server gets it empty (ADR 0040).
 
 - After a change in the app, use `npm run test:e2e`: without a new build, the tests run against the previous version.
 - To watch the browser while a test runs, use `npx playwright test --headed`.
@@ -649,10 +670,11 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 - Editing: `/applications/[id]/edit` shows the same form, filled in with the application's details, and a list to choose its stage. A date or notes left empty are removed. The page reads the application by its id and its owner, so another user's application, a missing one and an id that is not a number all show "Application not found". The Server Action checks the session, the id and the input, then updates the row in one database operation that matches both the id and the owner. When no row matches, the page says that the application could not be found. Another user's application and a missing one give the same answer, so the answer never reveals that a record exists. The reasons are in ADR 0029.
 - Screens kept in memory: with Cache Components, Next.js hides the last few screens instead of removing them, with what was typed and the messages on them. `app/ui/reset-when-hidden.tsx` starts a signed-in screen afresh each time it is hidden, so a cancelled edit or an old message does not come back. The edit form is also rebuilt when the application's `updatedAt` changes, so it never shows values from before a save.
 - Deleting: each application has a "Delete" button. The browser asks for confirmation first, and nothing is sent if it is cancelled. The Server Action checks the session and the id, then deletes the row in one database operation that matches both the id and the owner. A deleted application cannot be restored. After a delete, a message above the list names the application that was deleted, and the keyboard focus moves to it, so a screen reader reads it. When no row matches, the page gives the same answer as for an edit. The reasons are in ADR 0026.
-- Protecting the actions: a Server Action can be called directly, not only from the page, so every action checks the session itself. Without a valid session, they change nothing and say "Your session has ended. Please sign in again." Opening the add or the edit page signed out leads to the landing page.
+- Protecting the actions: a Server Action can be called directly, not only from the page, so every action checks the session itself. Without a valid session, they change nothing and say "Your session has ended. Please sign in again." Opening the add, the edit or the import page signed out leads to the landing page.
 - Validation: `app/lib/validation.ts` checks a new application and an edited one, with Zod schemas (ADR 0030). Company and job title are required and trimmed, and the URL is optional and must use http or https, checked by `app/lib/http-url.ts`. The date is optional and must be a day that exists, stored with no time. The notes are optional, with at most 5,000 characters, and an empty field is stored as `NULL` (ADR 0034). For an edit, the stage must also be one of the four. `app/lib/application-id.ts` checks the id of an edit and of a delete: a whole number from 1 to the largest PostgreSQL integer. The database also rejects a blank company or job title, and notes that are blank or too long, with check constraints, and its stage column accepts only the four values.
 - CSV files: `app/lib/csv-rows.ts` reads the bytes of a CSV file and returns either its applications, each with its row number, or the reasons for refusing the whole file (ADR 0037). No page uses it yet: it is the first part of the CSV import. The file is UTF-8 text with commas between the columns (RFC 4180). It may begin with a byte order mark, and its lines may end in CRLF or LF. Row 1 is the header: it names `title` and `company`, and may name `url`, `stage`, `applied_on` and `notes`, in any order, each once and written exactly like that. Each row below it is one application, numbered as a spreadsheet shows it, so a notes cell with a line break is one row, and a blank row is skipped but keeps its number. A file is refused for text that is not UTF-8, semicolons between the columns, a malformed double quote, a wrong header, no rows, or more than 1,000 rows. Otherwise every row is checked with the forms' rules, through `validateApplicationEdit`: an empty stage becomes Saved, and a date is written as `2026-12-19`. One invalid row refuses the file, and the reasons list every invalid row, each with its wrong columns. A row is also invalid when its number of cells differs from the header's.
-- Imports: the `imports` table records each CSV import, with its owner and the key of its file in S3 (ADR 0038). Nothing in the app writes an import yet: the upload and the background processing will. An import is `InProgress` when it is created. It then becomes `Finished`, with the number of applications it saved, or `Refused`, with either the problems of the file or its invalid rows, as `readCsvRows` returns them. A check constraint, `import_state_check`, ties each state to the columns it fills, and the file key is unique, so two imports never share a file.
+- Uploading: `/imports/new` sends a CSV file from the browser straight to S3, so the file never passes through the app (ADR 0040). No link leads to the page yet. The page first checks that a file is chosen and that it has at most 1,048,576 bytes, and otherwise sends nothing. Then a Server Action, `beginUpload`, checks the session and calls `startImport` in `app/lib/imports.ts`. That function makes the file's key, the user's id, a slash and a random UUID, signs a presigned POST for it, and only then records the import, so a failed signing leaves no import. The signed policy allows from 0 to 1,048,576 bytes, for that key only, for 5 minutes, so S3 refuses a larger file sent another way. The page sends the signed fields and then the file, as a form, to the bucket's address. When S3 answers 204, it says that the file was received and that the import is in progress. Otherwise it says that the file could not be sent, and the import stays in progress: a new attempt creates another one. Without `IMPORTS_BUCKET`, the page and the action say "Importing from a CSV file is not available here.", and nothing is created. The bucket's CORS rule lets only the app's address read S3's answer.
+- Imports: the `imports` table records each CSV import, with its owner and the key of its file in S3 (ADR 0038). The upload writes each import, and the background processing, still to come, will finish it. An import is `InProgress` when it is created. It then becomes `Finished`, with the number of applications it saved, or `Refused`, with either the problems of the file or its invalid rows, as `readCsvRows` returns them. A check constraint, `import_state_check`, ties each state to the columns it fills, and the file key is unique, so two imports never share a file.
 - Rows saved twice: an application saved from a file carries its import and its row number, and a unique constraint on the pair refuses the same row of the same import a second time, so processing an import again creates no duplicate, whatever code writes the row. An application typed in a form leaves both empty, and PostgreSQL treats empty values as distinct, so those never clash. A check constraint refuses an application with one of the two and not the other. A composite foreign key, from the import and the owner of the application to the id and the owner of the import, refuses a row whose owner is not its import's owner, and refuses to delete an import that still has applications.
 - Sign-in: `/auth/sign-in` sends the browser to Cognito managed login, with a new `state` value and a new PKCE verifier kept in a short-lived `HttpOnly` cookie. `/auth/callback` checks the `state`, exchanges the code for tokens on the server, and checks the ID token. It then creates or updates the local user, found by the Cognito `sub` claim, and starts a session. When any step fails, it shows "Sign-in failed. Please try again." and starts no session.
 - Sessions: the session cookie holds a random identifier of 32 bytes. The database stores only its SHA-256 hash, so a copy of the `sessions` table cannot be used to sign in. The cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. A session lasts seven days from sign-in, checked on the server. An expired session is deleted when it is next read.
@@ -668,7 +690,8 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `app/`                  | The routes: pages and layouts, plus the folders below                                                           |
 | `app/page.tsx`          | The home page, `/`: the landing page when signed out, the tracker when signed in                                |
 | `app/applications/`     | The pages that add an application, `/applications/new`, and edit one, `/applications/[id]/edit`                 |
-| `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation and the logger |
+| `app/imports/`          | The page that uploads a CSV file, `/imports/new`                                                                |
+| `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation, the upload's signature and the logger |
 | `app/ui/`               | React components, including the header and the footer that the pages share                                     |
 | `app/ui/landing/`       | The components of the landing page                                                                              |
 | `public/linkedin/`      | LinkedIn's logo for the footer, in black and in white, as downloaded from LinkedIn's brand site                 |
@@ -678,7 +701,7 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `prisma/`               | The database schema and the migrations                                                                          |
 | `infra/`                | A separate AWS CDK app, with its own dependencies: everything the app uses on AWS                               |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
-| `e2e/`                  | The end-to-end tests, and the test session they sign in with                                                    |
+| `e2e/`                  | The end-to-end tests, the test session they sign in with, and the fake AWS values of the app under test        |
 | `playwright.config.ts`  | The configuration of the end-to-end tests                                                                       |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
 | `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |

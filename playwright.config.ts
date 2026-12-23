@@ -1,5 +1,6 @@
 import { defineConfig } from "@playwright/test";
 import { config } from "dotenv";
+import { FAKE_AWS_ENVIRONMENT } from "./e2e/fake-aws";
 
 config({ quiet: true });
 
@@ -32,6 +33,6 @@ export default defineConfig({
   webServer: {
     command: `npx prisma migrate deploy && npm run start -- --port ${port}`,
     url: `${baseURL}/health`,
-    env: { DATABASE_URL: testDatabaseUrl, APP_URL: baseURL },
+    env: { DATABASE_URL: testDatabaseUrl, APP_URL: baseURL, ...FAKE_AWS_ENVIRONMENT },
   },
 });

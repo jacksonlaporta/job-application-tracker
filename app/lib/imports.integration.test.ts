@@ -1,9 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { S3Client } from "@aws-sdk/client-s3";
 import type { Prisma } from "../generated/prisma/client";
 import { readCsvRows } from "./csv-rows";
+import { startImport, type StartedImport } from "./imports";
 import prisma from "./prisma";
 
 type ImportDetails = Omit<Prisma.ImportUncheckedCreateInput, "userId" | "fileKey">;
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+
+const signingClient = new S3Client({
+  region: "eu-west-2",
+  credentials: {
+    accessKeyId: "integration-test-access-key-id",
+    secretAccessKey: "integration-test-secret-access-key",
+  },
+});
+
+const failingClient = new S3Client({
+  region: "eu-west-2",
+  credentials: () => Promise.reject(new Error("The credentials could not be loaded.")),
+});
 
 const FILE_PROBLEMS = ["The file has no rows."];
 
@@ -38,6 +55,22 @@ function createImport(userId: number, details: ImportDetails = {}) {
 function saveRow(userId: number, importId: number | null, rowNumber: number | null) {
   return prisma.application.create({
     data: { title: "Software Engineer", company: "Comp1", userId, importId, rowNumber },
+  });
+}
+
+function signedKeyOf(started: StartedImport) {
+  if (!started.ok) {
+    throw new Error(`startImport refused: ${started.message}`);
+  }
+
+  return started.fields.key;
+}
+
+function importsOf(userId: number) {
+  return prisma.import.findMany({
+    where: { userId },
+    orderBy: { id: "asc" },
+    select: { fileKey: true, state: true },
   });
 }
 
@@ -265,3 +298,76 @@ test.each([
     ).toEqual({ fileProblems: null, invalidRows: null, ...refusal });
   },
 );
+
+describe("startImport", () => {
+  const originalBucket = process.env.IMPORTS_BUCKET;
+
+  beforeEach(() => {
+    process.env.IMPORTS_BUCKET = "integration-test-bucket";
+  });
+
+  afterEach(() => {
+    if (originalBucket === undefined) {
+      delete process.env.IMPORTS_BUCKET;
+    } else {
+      process.env.IMPORTS_BUCKET = originalBucket;
+    }
+  });
+
+  test("signs a form for a key of the user's id, a slash and a UUID, and records the import in progress with that key", async () => {
+    const user = await createUser("sub-owner");
+
+    const started = await startImport(user.id, signingClient);
+    const key = signedKeyOf(started);
+
+    expect(started).toMatchObject({
+      url: "https://integration-test-bucket.s3.eu-west-2.amazonaws.com/",
+    });
+    expect(key).toMatch(new RegExp(`^${user.id}/${UUID}$`));
+    expect(await importsOf(user.id)).toEqual([{ fileKey: key, state: "InProgress" }]);
+  });
+
+  test("gives two imports of the same user different keys", async () => {
+    const user = await createUser("sub-owner");
+
+    const first = signedKeyOf(await startImport(user.id, signingClient));
+    const second = signedKeyOf(await startImport(user.id, signingClient));
+
+    expect(first).not.toBe(second);
+    expect(await importsOf(user.id)).toEqual([
+      { fileKey: first, state: "InProgress" },
+      { fileKey: second, state: "InProgress" },
+    ]);
+  });
+
+  test("records no import when the signing fails", async () => {
+    const user = await createUser("sub-owner");
+
+    await expect(startImport(user.id, failingClient)).rejects.toThrow(
+      "The credentials could not be loaded.",
+    );
+    expect(await importsOf(user.id)).toEqual([]);
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["empty", ""],
+  ])(
+    "answers that importing is not available, and records no import, when the bucket's name is %s",
+    async (_description, bucket) => {
+      const user = await createUser("sub-owner");
+
+      if (bucket === undefined) {
+        delete process.env.IMPORTS_BUCKET;
+      } else {
+        process.env.IMPORTS_BUCKET = bucket;
+      }
+
+      expect(await startImport(user.id, signingClient)).toEqual({
+        ok: false,
+        message: "Importing from a CSV file is not available here.",
+      });
+      expect(await importsOf(user.id)).toEqual([]);
+    },
+  );
+});

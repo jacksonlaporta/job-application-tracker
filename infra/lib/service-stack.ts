@@ -4,8 +4,10 @@ import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as elbv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
+import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
+import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { Construct } from "constructs";
 import { databaseSecrets } from "./database-secrets";
@@ -20,6 +22,7 @@ export interface ServiceStackProps extends cdk.StackProps {
   readonly cognitoIssuer: string;
   readonly cognitoDomain: string;
   readonly cognitoClientId: string;
+  readonly importsBucket: s3.IBucket;
 }
 
 export class ServiceStack extends cdk.Stack {
@@ -70,6 +73,7 @@ export class ServiceStack extends cdk.Stack {
         COGNITO_ISSUER: props.cognitoIssuer,
         COGNITO_DOMAIN: props.cognitoDomain,
         COGNITO_CLIENT_ID: props.cognitoClientId,
+        IMPORTS_BUCKET: props.importsBucket.bucketName,
       },
       secrets: {
         ...databaseSecrets(props.database),
@@ -78,6 +82,13 @@ export class ServiceStack extends cdk.Stack {
       },
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: "app", logGroup }),
     });
+
+    taskDefinition.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:PutObject"],
+        resources: [props.importsBucket.arnForObjects("*")],
+      }),
+    );
 
     const service = new ecs.FargateService(this, "Service", {
       serviceName: "tracker",
