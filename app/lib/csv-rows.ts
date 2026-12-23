@@ -1,0 +1,254 @@
+import { CsvError, parse, type Options } from "csv-parse/sync";
+import { Stage } from "../generated/prisma/enums";
+import { type ApplicationEdit, validateApplicationEdit } from "./validation";
+
+const CSV_MAX_ROWS = 1000;
+
+const COLUMNS = ["title", "company", "url", "stage", "applied_on", "notes"] as const;
+
+export type CsvColumn = (typeof COLUMNS)[number];
+
+const COLUMN_NAMES: ReadonlySet<string> = new Set(COLUMNS);
+
+const REQUIRED_COLUMNS: CsvColumn[] = ["title", "company"];
+
+const FIELDS = {
+  title: "title",
+  company: "company",
+  url: "url",
+  stage: "stage",
+  applied_on: "appliedOn",
+  notes: "notes",
+} as const satisfies Record<CsvColumn, keyof ApplicationEdit>;
+
+const CSV_OPTIONS = {
+  record_delimiter: ["\r\n", "\n"],
+  relax_column_count: true,
+  skip_empty_lines: false,
+} satisfies Options;
+
+function list(items: readonly string[], type: Intl.ListFormatType) {
+  return new Intl.ListFormat("en-GB", { type }).format(items);
+}
+
+const ALLOWED_COLUMNS = `The only columns are ${list(COLUMNS, "conjunction")}, written exactly like that.`;
+
+const NOT_UTF8 =
+  'The file is not in UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
+
+const SEMICOLONS =
+  'The columns are separated by semicolons. Save the file with commas between the columns, such as "CSV UTF-8 (Comma delimited)" in Excel.';
+
+const NO_ROWS =
+  "The file has no rows. Write the column names in row 1, and one application in each row below it.";
+
+const FILE_REASONS: Partial<Record<CsvColumn, string>> = {
+  stage: `Use ${list(Object.values(Stage), "disjunction")}, written exactly like that, or leave the cell empty for ${Stage.Saved}`,
+  applied_on: "Write the date as YYYY-MM-DD, such as 2026-12-19, for a day that exists",
+};
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+export type CsvRow = { row: number; data: ApplicationEdit };
+
+export type CsvRowReason = { column: CsvColumn | null; reason: string };
+
+export type InvalidCsvRow = { row: number; reasons: CsvRowReason[] };
+
+export type CsvRowsResult =
+  | { ok: true; rows: CsvRow[] }
+  | { ok: false; fileProblems: string[] }
+  | { ok: false; invalidRows: InvalidCsvRow[] };
+
+type RowResult =
+  | { ok: true; data: ApplicationEdit }
+  | { ok: false; reasons: CsvRowReason[] };
+
+function isColumn(name: string): name is CsvColumn {
+  return COLUMN_NAMES.has(name);
+}
+
+function isBlank(cells: string[]) {
+  return cells.every((cell) => cell.trim() === "");
+}
+
+function decode(bytes: Uint8Array): string | null {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function quoteProblem(error: unknown): string {
+  if (error instanceof CsvError && typeof error.records === "number") {
+    const row = error.records + 1;
+
+    if (error.code === "CSV_QUOTE_NOT_CLOSED") {
+      return `The quoted cell that begins on row ${row} is never closed. Add the double quote that ends it.`;
+    }
+
+    if (error.code === "INVALID_OPENING_QUOTE" || error.code === "CSV_INVALID_CLOSING_QUOTE") {
+      return `Row ${row} has a double quote inside a cell. Put the whole cell in double quotes, and write each double quote inside it twice, as in "Dev 5"" screen".`;
+    }
+  }
+
+  throw error;
+}
+
+function readRecords(
+  text: string,
+): { ok: true; records: string[][] } | { ok: false; problem: string } {
+  try {
+    const header = parse(text, { ...CSV_OPTIONS, to: 1 })[0] ?? [];
+
+    if (header.length === 1 && header[0].includes(";")) {
+      return { ok: false, problem: SEMICOLONS };
+    }
+
+    return { ok: true, records: parse(text, CSV_OPTIONS) };
+  } catch (error) {
+    return { ok: false, problem: quoteProblem(error) };
+  }
+}
+
+function headerProblem(name: string, count: number): string | null {
+  if (isColumn(name)) {
+    return count === 2 ? `The header has more than one "${name}" column.` : null;
+  }
+
+  if (count > 1) {
+    return null;
+  }
+
+  return name === ""
+    ? `The header has a column with no name. ${ALLOWED_COLUMNS}`
+    : `The header has a column named "${name}". ${ALLOWED_COLUMNS}`;
+}
+
+function headerProblems(header: string[]): string[] {
+  const counts = new Map<string, number>();
+  const problems: string[] = [];
+
+  for (const name of header) {
+    const count = (counts.get(name) ?? 0) + 1;
+    counts.set(name, count);
+
+    const problem = headerProblem(name, count);
+
+    if (problem) {
+      problems.push(problem);
+    }
+  }
+
+  for (const column of REQUIRED_COLUMNS) {
+    if (!counts.has(column)) {
+      problems.push(`The header has no "${column}" column, which every file needs.`);
+    }
+  }
+
+  return problems;
+}
+
+function fileProblems(header: string[], rowCount: number): string[] {
+  if (rowCount === 0 && isBlank(header)) {
+    return [NO_ROWS];
+  }
+
+  const problems = headerProblems(header);
+
+  if (rowCount === 0) {
+    problems.push(NO_ROWS);
+  }
+
+  if (rowCount > CSV_MAX_ROWS) {
+    problems.push(
+      `The file has ${rowCount.toLocaleString("en-GB")} rows. A file can have at most ${CSV_MAX_ROWS.toLocaleString("en-GB")}.`,
+    );
+  }
+
+  return problems;
+}
+
+function cellCount(count: number) {
+  return count === 1 ? "1 cell" : `${count} cells`;
+}
+
+function readRow(columns: CsvColumn[], cells: string[]): RowResult {
+  if (cells.length !== columns.length) {
+    return {
+      ok: false,
+      reasons: [
+        {
+          column: null,
+          reason: `The row has ${cellCount(cells.length)}, and the header has ${columns.length}`,
+        },
+      ],
+    };
+  }
+
+  const cell = new Map(columns.map((column, index) => [column, cells[index]]));
+  const stage = cell.get("stage") ?? "";
+
+  const result = validateApplicationEdit({
+    title: cell.get("title"),
+    company: cell.get("company"),
+    url: cell.get("url"),
+    appliedOn: cell.get("applied_on"),
+    notes: cell.get("notes"),
+    stage: stage === "" ? Stage.Saved : stage,
+  });
+
+  if (result.ok) {
+    return result;
+  }
+
+  return {
+    ok: false,
+    reasons: columns.flatMap((column) => {
+      const message = result.errors[FIELDS[column]];
+      return message === undefined ? [] : [{ column, reason: FILE_REASONS[column] ?? message }];
+    }),
+  };
+}
+
+export function readCsvRows(bytes: Uint8Array): CsvRowsResult {
+  const text = decode(bytes);
+
+  if (text === null) {
+    return { ok: false, fileProblems: [NOT_UTF8] };
+  }
+
+  const read = readRecords(text);
+
+  if (!read.ok) {
+    return { ok: false, fileProblems: [read.problem] };
+  }
+
+  const [header = [], ...records] = read.records;
+  const rows = records
+    .map((cells, index) => ({ row: index + 2, cells }))
+    .filter(({ cells }) => !isBlank(cells));
+
+  const problems = fileProblems(header, rows.length);
+
+  if (problems.length > 0) {
+    return { ok: false, fileProblems: problems };
+  }
+
+  const columns = header.filter(isColumn);
+  const accepted: CsvRow[] = [];
+  const invalidRows: InvalidCsvRow[] = [];
+
+  for (const { row, cells } of rows) {
+    const result = readRow(columns, cells);
+
+    if (result.ok) {
+      accepted.push({ row, data: result.data });
+    } else {
+      invalidRows.push({ row, reasons: result.reasons });
+    }
+  }
+
+  return invalidRows.length > 0 ? { ok: false, invalidRows } : { ok: true, rows: accepted };
+}
