@@ -147,6 +147,110 @@ The notes:
 - rejects a wrong field when the stage is valid
 - reports a wrong stage together with the other wrong fields
 
+## Unit tests: CSV rows
+
+In `app/lib/csv-rows.test.ts`. `readCsvRows`, in `app/lib/csv-rows.ts`, takes the bytes of a CSV file and returns either its applications, each with its row number, or the reasons for refusing the whole file. Each row goes through `validateApplicationEdit`, so the rules are the forms' own. Only the reasons for a wrong stage and a wrong date are the file's own (ADR 0037). No page calls the function yet.
+
+Each test builds its file from text, so every case is written out in full. The tests check the exact text of each reason, because a person reads it to correct the file.
+
+A file is checked in three steps, and each step stops the next:
+
+1. The text: not UTF-8, semicolons between the columns, or a malformed double quote. One reason, because the rest of the file cannot be read reliably.
+2. The shape: every problem of the header, no rows, and more than 1,000 rows, reported together.
+3. The rows: every invalid row, each with one reason for each wrong column.
+
+Names only. All but two were seen failing first, against a version of the function that accepted every file and returned no rows. The two written after their code, text after a closing double quote and each problem of the header named once, failed when that part of the code was removed.
+
+The header:
+
+- accepts a file with only the title and company columns
+- accepts the six columns in any order
+- refuses a header with no %s column, and names it, with `it.each`, for `title` and `company`
+- refuses a column whose name is not one of the six, and names it
+- compares the names exactly, so %p has an unknown column and lacks a required one, with `it.each`, for `Title,company` and `title, company`
+- refuses a column with no name
+- refuses a column named twice, and names it
+- names each problem of the header once, however often its column appears
+- reports every problem of the header at once
+- refuses a file separated by semicolons, and asks for commas
+- asks for commas when a file separated by semicolons has a cell in quotes. Read whole, such a file breaks at the quote first, so the header is read on its own before the rest
+
+The text:
+
+- accepts a file that begins with a byte order mark, and reads its first column as title
+- refuses a file that is not UTF-8, and asks for UTF-8, with `Café` saved as Windows-1252
+- accepts rows that end in %s, with `it.each`, for CRLF, LF, and both in the same file
+- reads a cell in double quotes whole, with its commas, doubled quotes and line breaks
+- refuses an unclosed double quote, and gives the row where the quoted cell begins
+- refuses a double quote inside a cell that is not in quotes, and gives its row
+- refuses text after the closing double quote of a cell, and gives its row
+- refuses %s, and says that it has no rows, with `it.each`, for an empty file, a header with no rows, with and without a line break, and a file whose rows are all blank
+
+Row numbers:
+
+- numbers the header row 1 and the first row below it 2, as a spreadsheet does
+- counts a notes cell with a line break as one row
+- skips the blank row %p, and counts it in the numbering, with `it.each`, for an empty line, `,`, `,,,` and spaces
+- accepts 1,000 rows below the header
+- refuses 1,001 rows below the header, and gives the limit
+- leaves blank rows out of the limit
+- gives the rows the same numbers each time it reads the same file
+
+The rules of each row:
+
+- refuses a row with %s cells than the header, and gives both numbers, with `it.each`, for more and fewer
+- trims the job title and the company, and turns empty optional cells into null
+- refuses an empty %s, with the form's reason, with `it.each`, for the job title and the company
+- accepts an https URL, in the form the forms save it
+- refuses the URL %p, with the form's reason, with `it.each`, for an `ftp:` address and one with no scheme
+- accepts notes of 5,000 characters, counting each line break as one
+- refuses notes of 5,001 characters, with the form's reason
+- accepts the stage %s, with `it.each`, for the four
+- gives an empty stage cell the stage Saved
+- refuses the stage %p, and lists the four, with `it.each`, for `applied`, `toString`, `Archived` and ` Applied`
+- turns the date into that day at midnight UTC
+- refuses the date %p, and shows the format with an example, with `it.each`, for `19/12/2026` and `2026-02-30`
+- lists every invalid row in order, with each wrong column and its reason
+- does not check the rows of a file that has a problem
+
+### Facts behind these tests
+
+Checked by running them in Node with `csv-parse` 7.0.3, and in the package's own type definitions. `readCsvRows` keeps every line as a record, so the row of record `n` is row `n + 1`, the header being record 0.
+
+| The input | What happens |
+|---|---|
+| A file whose first line ends in CRLF and a later one in LF, with the default options | `csv-parse` takes CRLF from the first line as the only line ending, and reads the LF as part of a cell: `Acme\nQA` |
+| The same file, with `record_delimiter: ["\r\n", "\n"]` | Each line is a row |
+| An empty line, with `skip_empty_lines` off, its default | A record of one empty cell |
+| A row of commas only, `,,,` | A record of empty cells. `skip_empty_lines` would not skip it |
+| An unclosed double quote | The error `CSV_QUOTE_NOT_CLOSED`. Its message names the last line of the file. Its `records` is the number of records read before the one where the quote opens |
+| A double quote inside a cell that is not in quotes | The error `INVALID_OPENING_QUOTE`. Its message names a line of the text, which is not the spreadsheet's row after a cell with a line break |
+| Text after a closing double quote, as in `"Dev"x` | The error `CSV_INVALID_CLOSING_QUOTE` |
+| The option `to: 1` | Reads the header and stops, even when a later row has a malformed double quote |
+| An empty text | No records, and no error |
+| `max_record_size` | 0 by default: no limit, so an unclosed double quote is reported at the end of the file, not at a size |
+| `new TextDecoder("utf-8", { fatal: true })` on bytes that are not UTF-8, such as `é` saved as Windows-1252, the byte `E9` | Throws a `TypeError` |
+| The same decoder on a file that begins with `EF BB BF` | Leaves the byte order mark out of the text, because `ignoreBOM` is false by default |
+
+### How they were seen failing
+
+Once every test passed, the function was broken in these ways, one at a time. Each time the tests named here failed, and every test passed again once the code was restored.
+
+| The fault | The tests that failed |
+|---|---|
+| The line endings left to `csv-parse` | accepts rows that end in CRLF and LF in the same file |
+| The row of a quote error taken from the line in `csv-parse`'s error | the unclosed double quote, which named row 6, the last line, instead of row 3; and the double quote inside a cell, which named row 4 instead of row 3 |
+| Empty lines skipped by `csv-parse` | skips the blank row "", which numbered the next row 3; and the same numbers each time |
+| The semicolons checked only after the whole file is read | asks for commas when a file separated by semicolons has a cell in quotes: it gave the reason for a double quote on row 2 |
+| Blank rows counted as rows | a file whose rows are all blank; and blank rows left out of the limit |
+| A decoder that does not refuse invalid UTF-8 | refuses a file that is not UTF-8: the company was read as `Caf�` |
+| A decoder that keeps the byte order mark | accepts a file that begins with a byte order mark: the first column was read as an unknown name |
+| Only the first problem of the header reported | both cases of "compares the names exactly", and every problem of the header at once |
+| The rows checked until the first invalid one | lists every invalid row in order |
+| A blank row that does not allow spaces | a file whose rows are all blank; and the blank row "  ,  " |
+| No default stage | gives an empty stage cell the stage Saved, and the other 20 tests of a file accepted with no stage |
+| The forms' reasons for the stage and the date | the four stage refusals, the two date refusals, and every invalid row in order |
+
 ## Unit tests: application id
 
 In `app/lib/application-id.test.ts`. `parseApplicationId`, in `app/lib/application-id.ts`, checks the id of an edit and of a delete, which arrives as text from a hidden field, and the id in the address of the edit page.
