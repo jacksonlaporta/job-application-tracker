@@ -279,12 +279,13 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerAuth`         | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
 | `JobTrackerCertificate`  | The HTTPS certificate for the app's address                                         |
 | `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images. Each keeps its five most recently pushed images |
+| `JobTrackerImports`      | The S3 bucket for uploaded CSV files, which deletes each file after 7 days, and the import queue on Amazon SQS, with its dead-letter queue. Nothing uses them yet |
 | `JobTrackerData`         | The network, and the PostgreSQL database on Amazon RDS                              |
 | `JobTrackerMigration`    | The ECS cluster, and the task that applies the database migrations                  |
 | `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032 and ADR 0033.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033 and ADR 0039.
 
 ### Setting up the AWS resources
 
@@ -328,11 +329,21 @@ export AWS_PROFILE=<profile>
 
    The first terminal ends with `✅  JobTrackerCertificate`, usually within half an hour. Keep the record afterwards: AWS needs it to renew the certificate.
 
-4. Deploy the image repositories and the database. Enter `y` if the command asks for approval:
+4. Deploy the image repositories, the database, and the bucket and the queue for CSV imports. Enter `y` if the command asks for approval:
 
    ```bash
-   npx cdk deploy JobTrackerImages JobTrackerData
+   npx cdk deploy JobTrackerImages JobTrackerData JobTrackerImports
    ```
+
+   Check the bucket and the import queue:
+
+   ```bash
+   BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+   aws s3api get-bucket-lifecycle-configuration --bucket "$BUCKET" --query "Rules[].[ID, Status, Expiration.Days]" --output text
+   aws sqs get-queue-attributes --queue-url "$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --output text)" --attribute-names VisibilityTimeout MessageRetentionPeriod RedrivePolicy --query Attributes --output json
+   ```
+
+   The first command prints `expire-uploaded-files`, `Enabled` and `7`. The second shows `"VisibilityTimeout": "60"`, `"MessageRetentionPeriod": "345600"`, which is 4 days, and a `RedrivePolicy` that names `tracker-imports-dead-letter`, with `"maxReceiveCount":5`. When the stack sets up the bucket's notification, S3 sends a test message, `s3:TestEvent`, to the queue. Nothing reads the queue yet, so its messages expire after 4 days.
 
    Then check the database:
 
@@ -547,7 +558,7 @@ The next release must be [by hand](#releasing-by-hand), not from the workflow. I
 
 Both options permanently delete the database, with all its data. Run the commands from `infra/`, after choosing the AWS CLI profile with `export AWS_PROFILE=<profile>`. Enter `y` when a command asks for confirmation.
 
-To take the app down for a while, remove the app and the database. The certificate, the images, the Cognito client secret and GitHub Actions' access stay:
+To take the app down for a while, remove the app and the database. The certificate, the images, the bucket and the import queue, the Cognito client secret and GitHub Actions' access stay:
 
 ```bash
 npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
@@ -555,12 +566,16 @@ npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData
 
 Then remove the subdomain's `CNAME` record from the DNS provider, because the load balancer it points to no longer exists. While the app is down, every push to `main` fails at the `deploy` job. To bring the app back, [release by hand](#releasing-by-hand): the missing stacks are created again.
 
-To remove everything:
+To remove everything, empty the bucket first, because CloudFormation deletes a bucket only when it holds no file:
 
 ```bash
-npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerGitHubAccess JobTrackerImages JobTrackerCertificate
+BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+aws s3 rm "s3://$BUCKET" --recursive
+npx cdk destroy JobTrackerService JobTrackerMigration JobTrackerData JobTrackerImports JobTrackerGitHubAccess JobTrackerImages JobTrackerCertificate
 aws secretsmanager delete-secret --secret-id job-tracker/cognito --force-delete-without-recovery
 ```
+
+If a file reached the bucket after it was emptied, the removal of `JobTrackerImports` fails. Run the `aws s3 rm` command again, then the `npx cdk destroy` command again.
 
 Then remove both `CNAME` records from the DNS provider: the subdomain's and the certificate's. On GitHub, delete the `demo` environment (Settings → Environments → `demo` → Delete environment), which deletes its secrets too. To check that the stacks are gone, list the ones that are left:
 
@@ -568,11 +583,12 @@ Then remove both `CNAME` records from the DNS provider: the subdomain's and the 
 aws cloudformation describe-stacks --query "Stacks[?starts_with(StackName, 'JobTracker')].StackName" --output text
 ```
 
-It prints only `JobTrackerAuth`. Three things stay:
+It prints only `JobTrackerAuth`. Four things stay:
 
 - `JobTrackerAuth`, because signing in locally uses it. `npx cdk destroy JobTrackerAuth` removes it, with every account in the user pool.
 - The `CDKToolkit` stack, created by `cdk bootstrap`, because other CDK apps in the AWS account may use it.
 - A small CloudWatch log group whose name starts with `/aws/lambda/JobTrackerData`, from a function that CDK adds to the network. There is one for each time the network was created.
+- A small CloudWatch log group whose name starts with `/aws/lambda/JobTrackerImports`, from a function that CDK adds to set up the bucket's notification. There is one for each time `JobTrackerImports` was created.
 
 ## Verification commands
 

@@ -5,6 +5,7 @@ import { CertificateStack } from "../lib/certificate-stack";
 import { DataStack } from "../lib/data-stack";
 import { GitHubAccessStack } from "../lib/github-access-stack";
 import { ImagesStack } from "../lib/images-stack";
+import { ImportsStack } from "../lib/imports-stack";
 import { MigrationStack } from "../lib/migration-stack";
 import { ServiceStack } from "../lib/service-stack";
 
@@ -41,6 +42,8 @@ new GitHubAccessStack(app, "JobTrackerGitHubAccess", {
   gitHubRepositoryId: 1455812727,
   imageRepositories: [images.appRepository, images.migrateRepository],
 });
+
+new ImportsStack(app, "JobTrackerImports", { env });
 
 const { vpc, database } = new DataStack(app, "JobTrackerData", { env });
 const { cluster } = new MigrationStack(app, "JobTrackerMigration", {
