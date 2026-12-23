@@ -302,11 +302,45 @@ In `app/lib/login-attempt.test.ts`. `parseLoginAttempt`, in `app/lib/login-attem
 - leaves out any other field
 - returns null for %s, with `it.each`, for a missing cookie, an empty cookie, text that is not JSON, a number, `null`, a missing state, a missing code verifier, a state that is not text, an empty state and an empty code verifier
 
+## Unit tests: the size of an upload
+
+In `app/lib/upload-limit.test.ts`. `checkUploadFile`, in `app/lib/upload-limit.ts`, is the check that the import page makes before it asks for a signature. `MAX_UPLOAD_BYTES` is the limit that the page and the signed policy share (ADR 0040).
+
+- refuses when no file is chosen, with "Choose a CSV file."
+- refuses a file of 1,048,577 bytes, with "Choose a file of 1 MB or less."
+- accepts a file that is %s, with `it.each`, for exactly 1,048,576 bytes and an empty file
+- allows 1 MiB
+
+All four were seen failing first, against a version that refused every file with no message and set the limit to 0.
+
+## Unit tests: the upload's signature
+
+In `app/lib/s3-upload.test.ts`. `signUpload` and `importsBucket`, in `app/lib/s3-upload.ts`. The tests sign with an S3 client that has fake credentials and the Region `eu-west-2`. Signing a policy reads no network, so nothing reaches AWS. `Date.now` is fixed, so the dates in the form and the policy are known.
+
+- signs a form for the bucket's address: the URL, the bucket, the key, the algorithm, the credential's scope and the date
+- allows from 0 to 1,048,576 bytes, for the bucket and the exact key, for 5 minutes. The policy, decoded from base64, holds `content-length-range`, the bucket and the key, no `starts-with` condition, and an expiry 5 minutes after the signature
+- reads the bucket's name from `IMPORTS_BUCKET`
+- is missing when `IMPORTS_BUCKET` is missing
+- is missing when `IMPORTS_BUCKET` is empty
+
+How they were seen failing:
+
+| The version | The tests that failed |
+|---|---|
+| `createPresignedPost` with neither conditions nor an expiry | the policy test, on the expiry: 1 hour, the SDK's default |
+| The same with the 5 minutes | the policy test, on the size range |
+| A `starts-with` condition on the key added | the policy test, on `starts-with` |
+| Another bucket signed | both signing tests, on the address and on the bucket's condition |
+| `IMPORTS_BUCKET ?? null` | the empty `IMPORTS_BUCKET`: it gave `""` |
+| A fixed bucket name returned | the three tests of `importsBucket` |
+
+The first signing test passed against the first version, because the address, the bucket field and the credential come from the SDK. It failed when another bucket was signed.
+
 ## Integration tests
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
 
-They call the data-access functions in `app/lib/applications.ts` directly, so the Server Actions stay thin. The tests of the imports write with Prisma directly instead, because no function in the app writes an import yet: they check the database's own rules.
+They call the data-access functions in `app/lib/applications.ts` and `app/lib/imports.ts` directly, so the Server Actions stay thin. The tests of the imports' rules write with Prisma directly instead, because they check the database's own rules.
 
 ### Written
 
@@ -375,6 +409,15 @@ These tests were written against the new schema, so each was seen failing on the
 | The state check removed | the ten refused states: each was accepted |
 | The two reason columns as `VARCHAR(40)` | both refused imports: the reasons were too long to keep |
 
+Starting an import, with `startImport` (ADR 0040). Each test gives it an S3 client of its own: one with fake credentials, or one whose credentials fail. None depends on the AWS settings of the terminal that runs it. `IMPORTS_BUCKET` is set for each test, and put back after it.
+
+- signs a form for a key of the user's id, a slash and a UUID, and records the import in progress with that key
+- gives two imports of the same user different keys
+- records no import when the signing fails, and the error reaches the caller
+- answers that importing is not available, and records no import, when the bucket's name is %s, with `test.each`, for missing and empty
+
+The five were seen failing first, against a version that recorded the import before it signed, with the key `<user id>/file`, and used a bucket name of its own when `IMPORTS_BUCKET` was missing. The first failed on the key, the second on the unique file key, the third on the import left in progress, and the last two because the version signed a form instead of refusing.
+
 ### Facts behind the import tests
 
 Checked on the test database with Prisma ORM 7.10.1.
@@ -414,11 +457,31 @@ With Playwright, in `e2e/`, against the production build and the test database. 
 
 The first two were written after the features, as a safety net for the main flow. To show that the second one can fail, the app was broken in three ways, one at a time: the list sorted with the oldest first, the edit leaving the stage out, and the form's button no longer submitting. It failed each time. The third fault passes every Jest test. The third test failed when the notes field lost its `name`, so that the form no longer sent it, which every Jest test passes too.
 
+The upload, in `e2e/imports.spec.ts` (ADR 0040):
+
+- a signed-in user uploads a CSV file straight to S3, under the key of their new import. The request goes to the bucket's address, the file is the last field of the form, its key is the key of the user's only import in the test database, and that import is in progress
+- when S3 %s, the page says that the file could not be sent, for an answer of 403, and for no answer, as after a CORS error. The import stays in progress
+- with no file chosen, the page asks for one and sends nothing: no POST at all, and no import
+- a file of 1,048,577 bytes is refused on the page, and nothing is sent: no request to S3, no POST at all, and no import
+
+No file reaches AWS. `page.route` answers every request to `amazonaws.com` in S3's place, with the CORS header that S3 gives an allowed origin, and records it. `playwright.config.ts` gives the app the values of `e2e/fake-aws.ts`: a bucket name, the Region, and AWS credentials that are plain words, not in the form of a real key. It also gives it an empty `AWS_PROFILE` and an empty `AWS_SESSION_TOKEN`. Playwright passes the terminal's environment to the test server, and when `AWS_PROFILE` has a value, the SDK's default credential chain skips the keys in the environment and signs with the profile (`@aws-sdk/credential-provider-node`, `defaultProvider`). Run with `AWS_PROFILE=e2e-missing-profile` exported, the tests passed. Without the empty `AWS_PROFILE`, the upload test failed: the SDK warned "This SDK will proceed with the AWS_PROFILE value", found no credentials, and the action logged `import.start.failed`.
+
+How they were seen failing:
+
+| The version | The tests that failed |
+|---|---|
+| A form that checked no file and said the file was received whatever S3 answered | both answers from S3, no file chosen and a file of 1,048,577 bytes: each message was missing |
+| The check's message shown, but the action still called | no file chosen and a file of 1,048,577 bytes, on the POST that should not exist. The check of the database after it did not run |
+| The file put before the signed fields | the upload, on the last field of the form |
+
+The upload test passed against the first version, which sent the file the same way. It failed when the file came first.
+
 How they are written:
 
 - Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
 - `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time.
-- The landing page test runs signed out. The other two each sign in as a new user, so the tests do not depend on each other and can run at the same time.
+- The landing page test runs signed out. The others each sign in as a new user, so the tests do not depend on each other and can run at the same time. `signInAsNewUser` returns the new user's id, so a test can read that user's imports in the test database.
+- The upload button stays disabled until the page is interactive, and Playwright clicks a button only once it is enabled, so no test submits the form before the page can check the file.
 
 ## Manual checks
 
@@ -461,3 +524,65 @@ How to reach the cases that the interface does not offer:
 - A URL that is not http or https, set in pgAdmin, such as `javascript:alert(1)`: after a refresh, that application shows no link.
 - A long host name wraps onto a second line at 360 px, and nothing scrolls sideways.
 - The GitHub and LinkedIn icons in the footer are black in the light theme and white in the dark theme. In the Accessibility panel they are links named "GitHub" and "LinkedIn". In the Network panel, only the LinkedIn logo for the current theme is downloaded.
+
+### Uploading a CSV file
+
+The end-to-end tests answer in S3's place, so S3's own CORS rule and size limit are checked here, by hand, on the deployed app (ADR 0040). No link leads to the page yet: open `/imports/new` by its address.
+
+Locally:
+
+- With `IMPORTS_BUCKET` empty, `/imports/new` says "Importing from a CSV file is not available here.", with no file field.
+- Signed out, `/imports/new` leads to the landing page.
+- The tracker shows no link to the page.
+
+On AWS, between the deploy of `JobTrackerImports` and the approval of the release: `aws s3api get-bucket-cors` shows one rule, `POST` from the app's address alone, as in [Releasing a version](../README.md#releasing-a-version). The command prints the app's address, so it runs only in your own terminal.
+
+On AWS, after the release, at the page's address on the deployed app, with the browser's developer tools open. Run the AWS CLI commands in `infra/`, after `export AWS_PROFILE=<profile>`, and keep the bucket's name:
+
+```bash
+BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+QUEUE=$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --output text)
+```
+
+1. Before the upload, prepare the size check of step 3, because its 5 minutes start when the form is signed, as "Upload file" is chosen in step 2.
+
+   - Note the messages in the queue. Read the count only: receiving a message counts as a delivery (ADR 0039).
+
+     ```bash
+     aws sqs get-queue-attributes --queue-url "$QUEUE" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text
+     ```
+
+   - Make a file of exactly 1,048,577 bytes:
+
+     ```bash
+     head -c 1048577 /dev/zero > too-large.csv
+     ```
+
+   - Copy the two commands of step 3 into a new document in a text editor, and do not save it: the values of step 2 go into it. The signed fields go with `--form-string`, which sends a value as it is. Only the file goes with `-F`, where a value that starts with `@` or `<` names a file.
+
+2. Upload a small valid CSV file. The page says "Received" with the file's name, and "The import is in progress." The console shows no CORS error. In the Network panel, the POST to the bucket's address answers `204`. Its Payload shows the form's fields, `key` among them.
+3. At once, within 5 minutes of choosing "Upload file", send the file of step 1 with the same signed form: S3 refuses it, and keeps the small file. Fill in each value from the request of step 2: its URL, and each field of its Payload. The signed fields hold `X-Amz-Security-Token`, a temporary token of the app's task role. They stay on your computer, in that unsaved document and in the terminal, and go nowhere else. Close the document without saving when the check ends. First note the small file's size and time, then send:
+
+   ```bash
+   aws s3api head-object --bucket "$BUCKET" --key "<key>" --query "[ContentLength, LastModified]" --output text
+   curl -i "<the request's URL>" \
+     --form-string "bucket=<bucket>" \
+     --form-string "X-Amz-Algorithm=<X-Amz-Algorithm>" \
+     --form-string "X-Amz-Credential=<X-Amz-Credential>" \
+     --form-string "X-Amz-Date=<X-Amz-Date>" \
+     --form-string "X-Amz-Security-Token=<X-Amz-Security-Token>" \
+     --form-string "key=<key>" \
+     --form-string "Policy=<Policy>" \
+     --form-string "X-Amz-Signature=<X-Amz-Signature>" \
+     -F "file=@too-large.csv;type=text/csv"
+   ```
+
+   S3 answers with an error, not `204 No Content`. Read the `Code` and the `Message` in the XML body of the answer: they must speak of the file's size. If they speak of the signature, of the policy's expiry or of a field, the check proves nothing: the form was refused for another reason. Start again from step 2, with a new upload. When the answer speaks of the size, run the `head-object` command again: it prints the same size and the same time as before. Delete `too-large.csv`.
+4. The small file is in the bucket, under the key of step 2, which starts with a number, the user's id, and a slash. Within a minute, the count of step 1 has grown by one for each upload of step 2: the refused file sent no message.
+
+   ```bash
+   aws s3api list-objects-v2 --bucket "$BUCKET" --query "Contents[].[Key, Size, LastModified]" --output text
+   ```
+
+5. Through the page, a file of exactly 1,048,576 bytes is received. Make it with `head -c 1048576 /dev/zero > exactly-1-mib.csv` and upload it. The page says "Received exactly-1-mib.csv. The import is in progress.", and `list-objects-v2` shows a new key with the size `1048576`.
+6. An action without a session: open the page in two tabs, sign out in one, then upload a file in the other. The page says "Your session has ended. Please sign in again.", and `list-objects-v2` shows no new key.

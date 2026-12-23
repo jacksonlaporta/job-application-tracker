@@ -43,7 +43,7 @@ new GitHubAccessStack(app, "JobTrackerGitHubAccess", {
   imageRepositories: [images.appRepository, images.migrateRepository],
 });
 
-new ImportsStack(app, "JobTrackerImports", { env });
+const imports = new ImportsStack(app, "JobTrackerImports", { env, appUrl });
 
 const { vpc, database } = new DataStack(app, "JobTrackerData", { env });
 const { cluster } = new MigrationStack(app, "JobTrackerMigration", {
@@ -64,4 +64,5 @@ new ServiceStack(app, "JobTrackerService", {
   cognitoIssuer: auth.issuer,
   cognitoDomain: auth.managedLoginUrl,
   cognitoClientId: auth.clientId,
+  importsBucket: imports.bucket,
 });

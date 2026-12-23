@@ -4,8 +4,14 @@ import * as s3n from "aws-cdk-lib/aws-s3-notifications";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
 
+export interface ImportsStackProps extends cdk.StackProps {
+  readonly appUrl: string;
+}
+
 export class ImportsStack extends cdk.Stack {
-  constructor(scope: Construct, id: string, props: cdk.StackProps) {
+  public readonly bucket: s3.IBucket;
+
+  constructor(scope: Construct, id: string, props: ImportsStackProps) {
     super(scope, id, props);
 
     const deadLetterQueue = new sqs.Queue(this, "DeadLetterQueue", {
@@ -30,7 +36,14 @@ export class ImportsStack extends cdk.Stack {
         },
       ],
       removalPolicy: cdk.RemovalPolicy.DESTROY,
+      cors: [
+        {
+          allowedMethods: [s3.HttpMethods.POST],
+          allowedOrigins: [props.appUrl],
+        },
+      ],
     });
+    this.bucket = bucket;
 
     bucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
