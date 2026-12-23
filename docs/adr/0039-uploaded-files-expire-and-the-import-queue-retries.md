@@ -7,9 +7,9 @@
 
 The planned CSV import sends each file from the browser straight to Amazon S3. S3 announces each new file to an Amazon SQS queue, and a worker processes it. The bucket and the queue come first, in a stack of their own, `JobTrackerImports`, before any code uses them.
 
-An import can never finish: its upload can fail, or its message can keep failing. The database deletes a user's imports with the user (ADR 0038), but that cascade does not reach S3.
+Some imports never finish, because their upload failed or their message keeps failing. The database deletes a user's imports with the user (ADR 0038), but that cascade does not reach S3.
 
-S3 expires an object with a lifecycle rule. It "calculates the time by adding the number of days specified in the rule to the object creation time and rounding up the resulting time to the next day at midnight UTC" (Amazon S3 User Guide, "Lifecycle configuration elements"). The removal itself can come later, but "You are not charged for expiration or the storage time associated with an object that has expired" (Amazon S3 User Guide, "Expiring objects"). "Object expiration lifecycle configurations don't remove incomplete multipart uploads."
+S3 expires an object with a lifecycle rule. It "calculates the time by adding the number of days specified in the rule to the object creation time and rounding up the resulting time to the next day at midnight UTC", and "Object expiration lifecycle configurations don't remove incomplete multipart uploads" (Amazon S3 User Guide, "Lifecycle configuration elements"). The removal itself can come later, but "You are not charged for expiration or the storage time associated with an object that has expired" (Amazon S3 User Guide, "Expiring objects").
 
 A standard SQS queue delivers each message at least once. A received message stays hidden for the queue's visibility timeout, and comes back if the worker does not delete it in that time. When a message has been delivered more times than the queue's `maxReceiveCount`, SQS moves it to the dead-letter queue. For a standard queue, "When a message is moved to a dead-letter queue, the enqueue timestamp is unchanged", and SQS recommends a dead-letter queue's retention period "longer than the retention period of the original queue" (Amazon SQS Developer Guide, "Using dead-letter queues in Amazon SQS"). A redrive back to the source queue "resets the retention period". A queue keeps messages from 60 seconds to 14 days, 4 days by default. The visibility timeout is 30 seconds by default, and `maxReceiveCount` 10 (Amazon SQS API Reference, `CreateQueue`).
 
@@ -25,6 +25,22 @@ CloudFormation deletes a bucket "as long as it does not contain any objects" (AW
 ### B. The worker deletes each file when its import finishes
 
 - Against: the files of the imports that never finish, and those of a deleted user, stay for ever, so it needs option A's rule as well.
+
+## Options for the visibility timeout and `maxReceiveCount`
+
+Each delivery that fails costs one visibility timeout, T, before the next. With a `maxReceiveCount` of N, a failure shorter than (N − 1) × T does not send a good message to the dead-letter queue, and a message that can never succeed reaches it about N × T after its first delivery.
+
+### A. 1 minute and 5
+
+- The retry of an interrupted import comes after 1 minute.
+- It absorbs a failure of up to about 4 minutes.
+- A message that can never succeed reaches the dead-letter queue about 5 minutes after its first delivery.
+
+### B. 5 minutes and 3
+
+- The retry of an interrupted import comes after 5 minutes.
+- It absorbs a failure of up to about 10 minutes.
+- A message that can never succeed reaches the dead-letter queue about 15 minutes after its first delivery.
 
 ## Options for removing the bucket
 
