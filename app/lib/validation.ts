@@ -39,7 +39,7 @@ const optionalApplicationDay = z
       return null;
     }
 
-    if (!z.iso.date().safeParse(text).success) {
+    if (!z.iso.date().safeParse(text).success || text.startsWith("0000-")) {
       context.addIssue({ code: "custom", message: "Enter a valid date" });
       return z.NEVER;
     }
