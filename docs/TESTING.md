@@ -535,7 +535,7 @@ The start and the sign of life. In all of these but the second and the last, the
 - the sign of life is written again at each turn, with an empty queue and after an error of the queue
 - the sign of life is written again after a file that has %s, with `test.each`, for ended and failed
 - the sign of life is written after the last file, before its message is deleted
-- while S3 does not answer, the sign of life is not written again
+- while S3 does not answer, the sign of life is not written again. The message comes with the queue's second answer, so its file is read in an ordinary turn, not at the start
 
 Of the 20, 19 were seen failing first, against a version that asked for up to 10 messages at a time, waited 5 seconds, deleted each message without reading it, hid every error and gave no sign of life. The test of S3's test message passed against it, and failed when that message was left in the queue. Then the loop was broken in these ways, one at a time, and every test passed again once the code was restored:
 
@@ -559,12 +559,12 @@ Of the 20, 19 were seen failing first, against a version that asked for up to 10
 | No sign of life after a file | after a file that has ended, after one that has failed, and after the last file |
 | A sign of life only after a file that has ended | after a file that has failed |
 | The last sign of life given after the message is deleted | after the last file |
-| The sign of life given by a timer | while S3 does not answer, and no other test |
+| The sign of life given by a timer, from the queue's first answer or only once the start has ended | while S3 does not answer, and no other test |
 | An error at the start that ends the worker | the start, and no address for the queue |
 | An error of the queue that ends the worker | each turn |
 | The queue's address not checked | no address for the queue |
 | The bucket's name fixed, not read from the message | 15 tests |
-| The message of the first request ignored | 16 tests |
+| The message of the first request ignored | 15 tests |
 | Every file read as an empty one | 12 tests |
 | The outcome not logged | the valid file, the file with an invalid row, and the same message delivered twice |
 

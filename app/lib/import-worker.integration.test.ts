@@ -410,7 +410,7 @@ test("while S3 does not answer, the sign of life is not written again", async ()
     }
   };
 
-  aws.queue({ message });
+  aws.queue("no message", { message });
   startWorker();
   await reading.promise;
   await wait(200);
