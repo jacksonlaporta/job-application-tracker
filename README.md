@@ -11,11 +11,12 @@ Track job applications in one place: which roles are saved, applied for, at inte
 - PostgreSQL 18, run locally with Docker Compose, and on AWS with Amazon RDS
 - Prisma ORM 7 for data access and migrations
 - Zod 4 to validate the input of the forms on the server
-- csv-parse to read the rows of a CSV file, for the planned import
+- csv-parse to read the rows of an uploaded CSV file
 - Jest for unit tests, and for integration tests against a PostgreSQL test database
 - Amazon Cognito for sign-in
-- The AWS SDK for JavaScript, to sign the uploads of CSV files to Amazon S3
-- Docker and Amazon ECS, on AWS Fargate, to run the app on AWS
+- The AWS SDK for JavaScript, to sign the uploads of CSV files to Amazon S3, to read the uploaded files, and to read the import queue on Amazon SQS
+- esbuild, to put the background worker and its packages in one file
+- Docker and Amazon ECS, on AWS Fargate, to run the app and the background worker on AWS
 - AWS CDK, which defines the AWS resources in `infra/`
 - Playwright for end-to-end tests of the main flows
 
@@ -170,6 +171,7 @@ Cognito accepts only an exact match, so when the app runs locally, `APP_URL` mus
 | `COGNITO_CLIENT_ID`     | The app client's ID, from the `ClientId` output                                                                       |
 | `COGNITO_CLIENT_SECRET` | The app client's secret. Read with the AWS CLI, never committed                                                       |
 | `IMPORTS_BUCKET`        | The S3 bucket that CSV files are uploaded to. Empty locally. On AWS, `JobTrackerService` sets it from `JobTrackerImports` |
+| `IMPORTS_QUEUE_URL`     | The address of the import queue on Amazon SQS. Only the background worker reads it. Empty locally. On AWS, `JobTrackerService` sets it from `JobTrackerImports` |
 
 When `DATABASE_URL` is not set, the connection string is built from the five `DATABASE_` variables, with TLS required (ADR 0016, ADR 0018). Set all five or none: with only some of them, the app and the Prisma commands stop with an error that names the missing ones.
 
@@ -181,7 +183,7 @@ The test database has its own user and password, which reach no other database. 
 
 Without the `COGNITO_` variables and `APP_URL`, nobody can sign in, so the page only shows the landing page.
 
-Leave `IMPORTS_BUCKET` empty locally. The import page, `/imports/new`, then says "Importing from a CSV file is not available here." and shows no file field. Files are uploaded only from the deployed app, and the bucket's CORS rule does not name `http://localhost:3000` (ADR 0040).
+Leave `IMPORTS_BUCKET` empty locally. The import page, `/imports/new`, then says "Importing from a CSV file is not available here." and shows no file field. Files are uploaded only from the deployed app, and the bucket's CORS rule does not name `http://localhost:3000` (ADR 0040). Leave `IMPORTS_QUEUE_URL` empty too: the worker runs only on AWS, and in the tests, which give it the address of a local server.
 
 ### Database commands
 
@@ -276,22 +278,24 @@ The image runs with `NODE_ENV=production`, so the session cookies are `Secure`. 
 
 `.env.docker` has no `IMPORTS_BUCKET`, so `/imports/new` says that importing is not available, as in local development.
 
+The `runner` image also holds the background worker, `build/import-worker.mjs`, which these steps do not start. It runs only on AWS, where a second ECS service starts the same image with the command `node build/import-worker.mjs` (ADR 0042).
+
 ## Deploying to AWS
 
-The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. The load balancer also answers plain HTTP, on port 80, only to redirect to the same address over HTTPS. These CDK stacks create it:
+The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balancer, with its database on Amazon RDS. The load balancer also answers plain HTTP, on port 80, only to redirect to the same address over HTTPS. A second ECS service runs the background worker, which processes the uploaded CSV files. These CDK stacks create it all:
 
 | Stack                    | What it creates                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------- |
 | `JobTrackerAuth`         | The Cognito user pool, deployed in [Setting up Cognito](#setting-up-cognito)         |
 | `JobTrackerCertificate`  | The HTTPS certificate for the app's address                                         |
 | `JobTrackerImages`       | Two Amazon ECR repositories, `tracker` and `tracker-migrate`, for the Docker images. Each keeps its five most recently pushed images |
-| `JobTrackerImports`      | The S3 bucket for uploaded CSV files, which deletes each file after 7 days and whose CORS rule names the app's address, and the import queue on Amazon SQS, with its dead-letter queue. The app uploads to the bucket. Nothing reads the queue yet |
+| `JobTrackerImports`      | The S3 bucket for uploaded CSV files, which deletes each file after 7 days and whose CORS rule names the app's address, and the import queue on Amazon SQS, with its dead-letter queue. The browser uploads to the bucket with a form that the app signs, and the worker reads the queue and the files |
 | `JobTrackerData`         | The network, and the PostgreSQL database on Amazon RDS                              |
 | `JobTrackerMigration`    | The ECS cluster, and the task that applies the database migrations                  |
-| `JobTrackerService`      | The load balancer, and the ECS service that runs the app                            |
+| `JobTrackerService`      | The load balancer, the ECS service that runs the app, `tracker`, and the one that runs the worker, `tracker-import-worker` |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033, ADR 0039 and ADR 0040.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033, ADR 0039, ADR 0040 and ADR 0042.
 
 ### Setting up the AWS resources
 
@@ -349,7 +353,7 @@ export AWS_PROFILE=<profile>
    aws sqs get-queue-attributes --queue-url "$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --output text)" --attribute-names VisibilityTimeout MessageRetentionPeriod RedrivePolicy --query Attributes --output json
    ```
 
-   The first command prints `expire-uploaded-files`, `Enabled` and `7`. The second shows `"VisibilityTimeout": "60"`, `"MessageRetentionPeriod": "345600"`, which is 4 days, and a `RedrivePolicy` that names `tracker-imports-dead-letter`, with `"maxReceiveCount":5`. When the stack sets up the bucket's notification, S3 sends a test message, `s3:TestEvent`, to the queue. Nothing reads the queue yet, so its messages expire after 4 days.
+   The first command prints `expire-uploaded-files`, `Enabled` and `7`. The second shows `"VisibilityTimeout": "60"`, `"MessageRetentionPeriod": "345600"`, which is 4 days, and a `RedrivePolicy` that names `tracker-imports-dead-letter`, with `"maxReceiveCount":5`. When the stack sets up the bucket's notification, S3 sends a test message, `s3:TestEvent`, to the queue. The worker deletes it once `JobTrackerService` is deployed. A message that nothing reads expires after 4 days.
 
    Then check the database:
 
@@ -420,19 +424,20 @@ Once approved, the job:
 
 1. builds both images for ARM64, tagged with the full commit hash, and pushes them to Amazon ECR;
 2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is. Before the next release, follow [After a failed migration](#after-a-failed-migration);
-3. deploys `JobTrackerService` with the new tag. If the new version fails its health check, ECS goes back to the previous version, and the job fails;
-4. checks the release: the rollout is complete, the running task uses the image that ECR holds for the commit, and `/health` answers 200 over HTTPS.
+3. deploys `JobTrackerService` with the new tag, to the app and to the worker. If the app's new version fails its health check, ECS goes back to the previous version, and the job fails. If the worker's does, the job fails too, and CloudFormation takes the whole update back, the app's new version included (ADR 0042). The release that creates the worker's service is the exception: it can end well with a worker that does not run, so it needs the check in [Checking the worker](#checking-the-worker);
+4. checks the release: the app's rollout is complete, its running task uses the image that ECR holds for the commit, and `/health` answers 200 over HTTPS. It does not check the worker.
 
-The runs are on the repository's Actions page. When a release fails, its last step shows which version the service runs, what `/health` answers, and the service's latest events. The run does not show the containers' logs, because anyone signed in to GitHub can read it. Read them from your computer:
+The runs are on the repository's Actions page. When a release fails, its last step shows which version of the app runs, what `/health` answers, and the latest events of the app's service. The run does not show the containers' logs, because anyone signed in to GitHub can read it. Read them from your computer. The app and the worker write to the same log group, and the prefix of the log stream tells them apart:
 
 ```bash
 aws logs tail /tracker/migrate --since 1h
-aws logs tail /tracker/app --since 1h
+aws logs tail /tracker/app --log-stream-name-prefix app --since 1h
+aws logs tail /tracker/app --log-stream-name-prefix worker --since 1h
 ```
 
 The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. After a change to another stack, such as the ECR repositories in `JobTrackerImages`, deploy that stack from your computer with `npx cdk deploy <stack>` in `infra/`.
 
-When the merged change touches a stack that `JobTrackerService` reads, deploy that stack before you approve the release. `infra/cdk.json` makes CDK pass values between stacks as weak references: the producing stack publishes outputs whose names start with `PublishOutput`, and the consuming stack reads them with `Fn::GetStackOutput`. A release that deploys the service before those outputs exist fails. `JobTrackerImports` is one of these stacks: the service reads the bucket's name and ARN from it. After a merge that changes it, wait until the release asks for its approval. Then, from the root of the repository, after `export AWS_PROFILE=<profile>`, update `main` and deploy the stack. With an older `main`, the deploy would send the stack without the change, and the release would fail:
+When the merged change touches a stack that `JobTrackerService` reads, deploy that stack before you approve the release. `infra/cdk.json` makes CDK pass values between stacks as weak references: the producing stack publishes outputs whose names start with `PublishOutput`, and the consuming stack reads them with `Fn::GetStackOutput`. A release that deploys the service before those outputs exist fails. `JobTrackerImports` is one of these stacks: the service reads the bucket's name and ARN, and the queue's address and ARN, from it. After a merge that changes it, wait until the release asks for its approval. Then, from the root of the repository, after `export AWS_PROFILE=<profile>`, update `main` and deploy the stack. With an older `main`, the deploy would send the stack without the change, and the release would fail:
 
 ```bash
 git switch main
@@ -507,11 +512,11 @@ Use these steps for the first release, when the workflow cannot run, or to relea
    npx cdk deploy JobTrackerService --parameters JobTrackerService:ImageTag=$TAG
    ```
 
-   The command waits until the new version passes its health check. After three failed tasks, ECS goes back to the previous version, and the command ends with an error. To find out why, read the service events and then the app's logs:
+   The command waits until the new version passes its health check. After three failed tasks of the app, ECS goes back to the previous version, and the command ends with an error. After three failed tasks of the worker, CloudFormation takes the whole update back, the app's new version included, and the command ends with an error too. To find out why, read the events of the app's service and then its logs. The commands for the worker are in [Checking the worker](#checking-the-worker):
 
    ```bash
    aws ecs describe-services --cluster tracker --services tracker --query "services[0].events[:20].[createdAt, message]" --output text
-   aws logs tail /tracker/app --since 1h
+   aws logs tail /tracker/app --log-stream-name-prefix app --since 1h
    ```
 
 7. If the load balancer is new, as in the first release, point the app's address to it. Add a record at the DNS provider, or update the one that is there:
@@ -532,7 +537,37 @@ Use these steps for the first release, when the workflow cannot run, or to relea
 
    The first command prints `200`. The second prints `301`, followed by the same address with `https://`. The third prints the image, which ends with the tag of this release.
 
-The app's logs are in CloudWatch. `aws logs tail /tracker/app --follow` shows them as they arrive.
+9. If this release created `JobTrackerService`, as the first release does, and any release after the stack was removed, [check the worker](#checking-the-worker) too.
+
+The logs of the app and of the worker are in CloudWatch. `aws logs tail /tracker/app --follow` shows both as they arrive.
+
+### Checking the worker
+
+This check is required after the release that creates the worker's service: the first release of the worker, and any release by hand that creates `JobTrackerService` after a removal. Such a release can end well with a worker that does not run, because CloudFormation may show a new service as complete before its first task fails its health check (ADR 0042).
+
+In a terminal where `AWS_PROFILE` is set, read the state of the worker's deployment and the health of its task. The second command fails when no task is running at that moment:
+
+```bash
+aws ecs describe-services --cluster tracker --services tracker-import-worker --query "services[0].deployments[?status=='PRIMARY'].[rolloutState, failedTasks]" --output text
+aws ecs describe-tasks --cluster tracker --tasks $(aws ecs list-tasks --cluster tracker --service-name tracker-import-worker --query taskArns --output text) --query "tasks[].[lastStatus, healthStatus]" --output text
+```
+
+| The answer                                                      | What to do                                                                    |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `COMPLETED`, and `RUNNING` with `HEALTHY`                       | The worker runs. Upload a file, as below                                      |
+| `IN_PROGRESS`, or `COMPLETED` with a task that is not `HEALTHY` | Wait a minute and repeat both commands. After 15 minutes, treat it as `FAILED` |
+| `FAILED`                                                        | The worker is broken. The app keeps working, and the uploaded files wait in the queue for up to 4 days. Read why with the commands below, and fix it in a new pull request |
+
+The worker's events and logs say why it failed. The same two commands help when a later release fails because of the worker:
+
+```bash
+aws ecs describe-services --cluster tracker --services tracker-import-worker --query "services[0].events[:10].[createdAt, message]" --output text
+aws logs tail /tracker/app --log-stream-name-prefix worker --since 1h
+```
+
+Then upload a small valid CSV file at `/imports/new` on the deployed app. This also checks the permission to read S3, which the health check does not see. The file's applications appear at the top of the list, in the order of the file, usually within seconds, and sometimes after a minute or more. If they have not appeared after 5 minutes, the worker's logs say why.
+
+When a release updates `JobTrackerService` and the update is still running after 20 minutes, take it back with `aws cloudformation cancel-update-stack --stack-name JobTrackerService`. CloudFormation then returns to the previous version.
 
 ### After a failed migration
 
@@ -625,6 +660,8 @@ It prints only `JobTrackerAuth`. Four things stay:
 | Build, then the end-to-end tests      | `npm run test:e2e`         |
 | End-to-end tests, without a new build | `npx playwright test`      |
 
+`npm run build` runs `next build`, and then esbuild, which writes the background worker and its packages to one file, `build/import-worker.mjs`. Git ignores the folder. `npm run build:worker` writes that file alone.
+
 The coverage run prints a table and writes the full report to `coverage/`. To read it, open `coverage/lcov-report/index.html` in a browser.
 
 The integration tests run against the test database, the `test-db` service, so it must be running first (see [Database commands](#database-commands)). Before the tests start, they:
@@ -632,11 +669,11 @@ The integration tests run against the test database, the `test-db` service, so i
 - refuse to run when `TEST_DATABASE_URL` is missing, or when it is the same as `DATABASE_URL`, because the tests delete data;
 - apply the migrations to the test database with `npx prisma migrate deploy`.
 
-Each test empties the tables before it runs. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
+Each test empties the tables before it runs. The tests of the background worker give it a local server, `e2e/fake-aws-server.ts`, in the place of SQS and S3. Jest runs them with Node's `--experimental-vm-modules` flag, because Prisma 7's client loads part of itself as an ES module, so every run prints an `ExperimentalWarning` about VM Modules. That warning is expected.
 
-The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test of the tracker signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031. The app under test also gets a fake bucket and fake AWS credentials from `e2e/fake-aws.ts`, and the upload tests answer in S3's place, so no file reaches AWS and no AWS account is needed. An exported `AWS_PROFILE` makes no difference: the test server gets it empty (ADR 0040).
+The end-to-end tests drive a real browser against the production build, so they need Google Chrome on the machine, and the `test-db` service running. `playwright.config.ts` refuses to run in the same two cases as the integration tests, applies the migrations to the test database, starts the app at http://localhost:3100 and stops it at the end. Each test of the tracker signs in as a new user, with a session written straight into the test database, so Cognito is not involved. The reasons are in ADR 0031. The app under test also gets a fake bucket and fake AWS credentials from `e2e/fake-aws.ts`, and the upload tests answer in S3's place, so no file reaches AWS and no AWS account is needed. An exported `AWS_PROFILE` makes no difference: the test server gets it empty (ADR 0040). The tests of the background worker run the built file, `build/import-worker.mjs`, as a process of its own, from an empty folder and with the same local server as in the integration tests.
 
-- After a change in the app, use `npm run test:e2e`: without a new build, the tests run against the previous version.
+- After a change in the app or in the worker, use `npm run test:e2e`: without a new build, the tests run against the previous version.
 - To watch the browser while a test runs, use `npx playwright test --headed`.
 - When a test fails, Playwright keeps a recording of it in `test-results/` and prints its path. Open it with `npx playwright show-trace <path>`.
 - `next start` warns that it "does not work" with `output: "standalone"`. The warning is expected, and the tests run.
@@ -674,14 +711,15 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 - Validation: `app/lib/validation.ts` checks a new application and an edited one, with Zod schemas (ADR 0030). Company and job title are required and trimmed, and the URL is optional and must use http or https, checked by `app/lib/http-url.ts`. The date is optional and must be a day that exists, from the year 0001 on, because PostgreSQL has no year 0000 (ADR 0037). It is stored with no time. The notes are optional, with at most 5,000 characters, and an empty field is stored as `NULL` (ADR 0034). For an edit, the stage must also be one of the four. `app/lib/application-id.ts` checks the id of an edit and of a delete: a whole number from 1 to the largest PostgreSQL integer. The database also rejects a blank company or job title, and notes that are blank or too long, with check constraints, and its stage column accepts only the four values.
 - CSV files: `app/lib/csv-rows.ts` reads the bytes of a CSV file and returns either its applications, each with its row number, or the reasons for refusing the whole file (ADR 0037). `processImport`, described under "Imports" below, is the function that calls it. The file is UTF-8 text with commas between the columns (RFC 4180). It may begin with a byte order mark, and its lines may end in CRLF or LF. Row 1 is the header: it names `title` and `company`, and may name `url`, `stage`, `applied_on` and `notes`, in any order, each once and written exactly like that. Each row below it is one application, numbered as a spreadsheet shows it, so a notes cell with a line break is one row, and a blank row is skipped but keeps its number. A file is refused for text that is not UTF-8, a NUL character (code 0), semicolons between the columns, a malformed double quote, a wrong header, no rows, or more than 1,000 rows. PostgreSQL cannot store a NUL, and a file saved as UTF-16 is full of them. Otherwise every row is checked with the forms' rules, through `validateApplicationEdit`: an empty stage becomes Saved, and a date is written as `2026-12-19`. One invalid row refuses the file, and the reasons list every invalid row, each with its wrong columns. A row is also invalid when its number of cells differs from the header's.
 - Uploading: `/imports/new` sends a CSV file from the browser straight to S3, so the file never passes through the app (ADR 0040). No link leads to the page yet. The page first checks that a file is chosen and that it has at most 1,048,576 bytes, and otherwise sends nothing. Then a Server Action, `beginUpload`, checks the session and calls `startImport` in `app/lib/imports.ts`. That function makes the file's key, the user's id, a slash and a random UUID, signs a presigned POST for it, and only then records the import, so a failed signing leaves no import. The signed policy allows from 0 to 1,048,576 bytes, for that key only, for 5 minutes, so S3 refuses a larger file sent another way. The page sends the signed fields and then the file, as a form, to the bucket's address. When S3 answers 204, it says that the file was received and that the import is in progress. Otherwise it says that the file could not be sent, and the import stays in progress: a new attempt creates another one. Without `IMPORTS_BUCKET`, the page and the action say "Importing from a CSV file is not available here.", and nothing is created. The bucket's CORS rule lets only the app's address read S3's answer.
-- Imports: the `imports` table records each CSV import, with its owner and the key of its file in S3 (ADR 0038). The upload writes each import, which is `InProgress` when it is created. `processImport`, in `app/lib/process-import.ts`, ends it (ADR 0041). It takes the file's key and its bytes, and reads them with `readCsvRows`. When every row is valid, one transaction saves each row as an application and makes the import `Finished`, with the number of applications it saved. Otherwise the import becomes `Refused`, with either the problems of the file or its invalid rows, as `readCsvRows` returns them. When S3 no longer has the file, the import is refused with "The file is no longer available. Upload it again." When the save fails, nothing is saved and the import stays in progress, so the file can be processed again. A key that no import has makes the function fail. Nothing calls the function yet: the background worker, still to come, will. A check constraint, `import_state_check`, ties each state to the columns it fills, and the file key is unique, so two imports never share a file.
+- Imports: the `imports` table records each CSV import, with its owner and the key of its file in S3 (ADR 0038). The upload writes each import, which is `InProgress` when it is created. `processImport`, in `app/lib/process-import.ts`, ends it (ADR 0041). It takes the file's key and its bytes, and reads them with `readCsvRows`. When every row is valid, one transaction saves each row as an application and makes the import `Finished`, with the number of applications it saved. Otherwise the import becomes `Refused`, with either the problems of the file or its invalid rows, as `readCsvRows` returns them. When S3 no longer has the file, the import is refused with "The file is no longer available. Upload it again." When the save fails, nothing is saved and the import stays in progress, so the file can be processed again. A key that no import has makes the function fail. The background worker calls the function, as the next item describes. A check constraint, `import_state_check`, ties each state to the columns it fills, and the file key is unique, so two imports never share a file.
+- The background worker: a process of its own, outside Next.js, processes the uploaded files (ADR 0042). On AWS it is a second ECS service, with the app's image and one task that runs all the time. `app/worker/main.ts` starts it, and `runImportWorker`, in `app/lib/import-worker.ts`, is its loop. S3 sends a message to the import queue for each new file. The worker asks the queue for one message at a time, waiting up to 20 seconds for it, and `app/lib/import-message.ts` reads the bucket and the key of the file from it. The worker reads the file from S3, gives it to `processImport`, and only then deletes the message. When anything fails before that, it logs the error and leaves the message in the queue, which hands it over again after 1 minute, and moves it to the dead-letter queue after 5 deliveries (ADR 0039). At the start, the worker asks the queue for nothing until the database has answered, because every message handed over counts as a delivery. While it cannot start, it stays running and tries again every 5 seconds. Once it has started, it writes a sign of life at each turn of the loop and after each file: the file `import-worker-heartbeat`, in the system's temporary folder. The container's health check fails when that file is missing or older than 2 minutes, and after 3 failures in a row ECS replaces the worker. On `SIGTERM`, which ECS sends before it stops a task, the worker finishes the message it has, asks for no other and exits.
 - Rows saved twice: an application saved from a file carries its import and its row number, and a unique constraint on the pair refuses the same row of the same import a second time, so processing an import again creates no duplicate, whatever code writes the row. `processImport` changes only an import that is in progress. Given the file of a finished or a refused import again, it changes nothing: an application that the user edited keeps the edit, and one that the user deleted does not come back. An application typed in a form leaves both empty, and PostgreSQL treats empty values as distinct, so those never clash. A check constraint refuses an application with one of the two and not the other. A composite foreign key, from the import and the owner of the application to the id and the owner of the import, refuses a row whose owner is not its import's owner, and refuses to delete an import that still has applications.
 - Sign-in: `/auth/sign-in` sends the browser to Cognito managed login, with a new `state` value and a new PKCE verifier kept in a short-lived `HttpOnly` cookie. `/auth/callback` checks the `state`, exchanges the code for tokens on the server, and checks the ID token. It then creates or updates the local user, found by the Cognito `sub` claim, and starts a session. When any step fails, it shows "Sign-in failed. Please try again." and starts no session.
 - Sessions: the session cookie holds a random identifier of 32 bytes. The database stores only its SHA-256 hash, so a copy of the `sessions` table cannot be used to sign in. The cookie is `HttpOnly` and `SameSite=Lax`, and `Secure` in production. A session lasts seven days from sign-in, checked on the server. An expired session is deleted when it is next read.
 - Sign-out: the "Sign out" button calls a Server Action. It deletes the session row and the cookie, then sends the browser to Cognito's logout endpoint, which ends the Cognito session and returns to the landing page.
-- Ownership: every application has a required owner, a row in the `users` table. An application saved from a file takes its owner from its import. `processImport` receives no user's id, because the worker that will call it has no session: it knows only the file's key, which belongs to one import. The applications are created through that import, which gives them its owner (ADR 0041). Deleting a user deletes their sessions, applications and imports.
+- Ownership: every application has a required owner, a row in the `users` table. An application saved from a file takes its owner from its import. `processImport` receives no user's id, because the worker that calls it has no session: it knows only the file's key, which belongs to one import. The applications are created through that import, which gives them its owner (ADR 0041). Deleting a user deletes their sessions, applications and imports.
 - Failures: when the database fails during a write, the page shows a plain message and keeps what was typed. The technical details go to the server log.
-- Logs: errors are written as one JSON line each, by `app/lib/logger.ts`. `instrumentation.ts` logs the server errors that the code does not handle.
+- Logs: errors are written as one JSON line each, by `app/lib/logger.ts`. `instrumentation.ts` logs the server errors that the code does not handle. The worker also writes one line for each file it has processed, with its key and its outcome.
 
 ## Project structure
 
@@ -691,7 +729,8 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `app/page.tsx`          | The home page, `/`: the landing page when signed out, the tracker when signed in                                |
 | `app/applications/`     | The pages that add an application, `/applications/new`, and edit one, `/applications/[id]/edit`                 |
 | `app/imports/`          | The page that uploads a CSV file, `/imports/new`                                                                |
-| `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation, the upload's signature and the logger |
+| `app/lib/`              | Code that is not a component: the Prisma client, data access, sessions, sign-in helpers, validation, the upload's signature, the worker's loop and the logger |
+| `app/worker/`           | The entry file of the background worker, a process of its own. No address leads to it                          |
 | `app/ui/`               | React components, including the header and the footer that the pages share                                     |
 | `app/ui/landing/`       | The components of the landing page                                                                              |
 | `public/linkedin/`      | LinkedIn's logo for the footer, in black and in white, as downloaded from LinkedIn's brand site                 |
@@ -701,10 +740,10 @@ The demo works locally and on the deployed app. Two browser profiles keep two se
 | `prisma/`               | The database schema and the migrations                                                                          |
 | `infra/`                | A separate AWS CDK app, with its own dependencies: everything the app uses on AWS                               |
 | `instrumentation.ts`    | Logs the server errors that the code does not handle                                                            |
-| `e2e/`                  | The end-to-end tests, the test session they sign in with, and the fake AWS values of the app under test        |
+| `e2e/`                  | The end-to-end tests, the test session they sign in with, the fake AWS values of the app under test, and the local server that answers in the place of SQS and S3, which the integration tests use too |
 | `playwright.config.ts`  | The configuration of the end-to-end tests                                                                       |
 | `jest.integration.*.ts` | The configuration of the integration tests                                                                      |
-| `Dockerfile`            | The production image: the `runner` target runs the app, the `migrate` target runs `prisma migrate deploy`       |
+| `Dockerfile`            | The production images: the `runner` target runs the app and holds the worker, the `migrate` target runs `prisma migrate deploy` |
 | `.dockerignore`         | Keeps `.env` files, `node_modules`, build output, `infra/` and `docs/` out of the image                         |
 | `docs/`                 | Project documents                                                                                               |
 | `.github/workflows/`    | The CI workflow, which also releases `main` to AWS, and the automatic review                                    |

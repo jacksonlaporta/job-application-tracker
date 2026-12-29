@@ -65,4 +65,5 @@ new ServiceStack(app, "JobTrackerService", {
   cognitoDomain: auth.managedLoginUrl,
   cognitoClientId: auth.clientId,
   importsBucket: imports.bucket,
+  importsQueue: imports.queue,
 });

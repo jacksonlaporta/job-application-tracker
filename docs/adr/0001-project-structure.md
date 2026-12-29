@@ -55,3 +55,4 @@ Option B was accepted first, on the same day, and replaced by option A before an
 - Server Actions stay thin. They call functions in `app/lib`, which also keeps those functions easy to test.
 - A folder inside `app/` becomes a route only when it contains a `page.tsx` or a `route.ts`, so `app/lib` and `app/ui` are not reachable by URL.
 - To revisit: if code has to run outside Next.js, for example a worker for the CSV import, move `app/lib` to a top-level `lib/`. While the project is small, that means moving files and updating imports.
+- Revisited on 29 December 2026: the worker for the CSV import runs outside Next.js, and `app/lib` stays where it is. The reasons are in ADR 0042.
