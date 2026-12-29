@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import {
   findApplication,
+  listApplications,
   removeApplication,
   saveApplication,
   setApplicationDetails,
 } from "./applications";
 import prisma from "./prisma";
+import { processImport } from "./process-import";
 
 beforeEach(async () => {
   await prisma.user.deleteMany();
@@ -18,6 +21,19 @@ function createUser(identifier: string) {
   return prisma.user.create({
     data: { cognitoSub: identifier, email: `${identifier}@example.com` },
   });
+}
+
+async function importRows(userId: number, ...rows: string[]) {
+  const { fileKey } = await prisma.import.create({
+    data: { userId, fileKey: `${userId}/${randomUUID()}` },
+  });
+
+  await processImport(fileKey, new TextEncoder().encode(["title,company", ...rows].join("\n")));
+}
+
+async function listedTitles(userId: number) {
+  const applications = await listApplications(userId);
+  return applications.map(({ title }) => title);
 }
 
 test("a new application keeps its date and its notes", async () => {
@@ -88,6 +104,34 @@ test("the database accepts notes of 5,000 characters", async () => {
   });
 
   expect(application.notes).toBe(notes);
+});
+
+test("the list shows the applications of one import in the order of the file, also after the first of them is edited", async () => {
+  const user = await createUser("sub-owner");
+  await importRows(user.id, "First,Comp1", "Second,Comp2", "Third,Comp3");
+
+  expect(await listedTitles(user.id)).toEqual(["First", "Second", "Third"]);
+
+  const [first] = await listApplications(user.id);
+  await setApplicationDetails(first.id, { ...first, title: "First, edited" }, user.id);
+
+  expect(await listedTitles(user.id)).toEqual(["First, edited", "Second", "Third"]);
+});
+
+test("in the list, an application added after an import stays above its applications, and one added before it stays below", async () => {
+  const user = await createUser("sub-owner");
+  await importRows(user.id, "First,Comp1", "Second,Comp2");
+  const [{ createdAt }] = await listApplications(user.id);
+  const secondsLater = (seconds: number) => new Date(createdAt.getTime() + seconds * 1000);
+
+  await prisma.application.createMany({
+    data: [
+      { title: "Before", company: "Comp3", userId: user.id, createdAt: secondsLater(-1) },
+      { title: "After", company: "Comp4", userId: user.id, createdAt: secondsLater(1) },
+    ],
+  });
+
+  expect(await listedTitles(user.id)).toEqual(["After", "First", "Second", "Before"]);
 });
 
 test("a user can delete their own application", async () => {

@@ -99,6 +99,7 @@ describe("validateApplicationInput", () => {
     it.each([
       ["2026-12-19", "2026-12-19T00:00:00.000Z"],
       ["2028-02-29", "2028-02-29T00:00:00.000Z"],
+      ["0001-01-01", "0001-01-01T00:00:00.000Z"],
     ])("turns %p into that day at midnight UTC", (appliedOn, expected) => {
       expect(validateApplicationInput({ ...raw, appliedOn })).toEqual({
         ok: true,
@@ -118,6 +119,16 @@ describe("validateApplicationInput", () => {
         errors: { appliedOn: expect.any(String) },
       });
     });
+
+    it.each(["0000-01-01", "0000-12-31"])(
+      "rejects %p, a day in the year 0000, with the message for a wrong date",
+      (appliedOn) => {
+        expect(validateApplicationInput({ ...raw, appliedOn })).toEqual({
+          ok: false,
+          errors: { appliedOn: "Enter a valid date" },
+        });
+      },
+    );
   });
 
   describe("the notes", () => {
@@ -234,6 +245,16 @@ describe("validateApplicationEdit", () => {
       expect(validateApplicationEdit({ ...details, stage })).toEqual({
         ok: false,
         errors: { stage: expect.any(String) },
+      });
+    },
+  );
+
+  it.each(["0000-01-01", "0000-12-31"])(
+    "rejects %p, a day in the year 0000, with the message for a wrong date",
+    (appliedOn) => {
+      expect(validateApplicationEdit({ ...details, stage: "Applied", appliedOn })).toEqual({
+        ok: false,
+        errors: { appliedOn: "Enter a valid date" },
       });
     },
   );

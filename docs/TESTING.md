@@ -51,7 +51,8 @@ What Zod's `z.iso.date()` does:
 
 | Text | Result |
 |---|---|
-| `2026-12-19`, `2028-02-29` | Accepted |
+| `2026-12-19`, `2028-02-29`, `0001-01-01` | Accepted |
+| `0000-01-01`, `0000-12-31` | Accepted, although PostgreSQL has no year 0000, so the year needs its own check |
 | `2026-02-30`, `2027-02-29` | Rejected: the day does not exist |
 | `19/12/2026`, `2026-12-19T10:00:00Z`, an empty string | Rejected |
 
@@ -116,8 +117,11 @@ The URL:
 The application date:
 
 - turns an empty value and `null` into `null`
-- turns a day into that day at midnight UTC, a 29 February in a leap year included
+- turns a day into that day at midnight UTC, a 29 February in a leap year and the first day of the year 0001 included
 - rejects %p, with `it.each`, for two days that do not exist, a day written as `19/12/2026`, a day with a time, and a word
+- rejects %p, a day in the year 0000, with the message for a wrong date, with `it.each`, for `0000-01-01` and `0000-12-31`
+
+The function accepted both days of the year 0000 before the rule for that year (ADR 0037, amendment). It accepted `0001-01-01` from the start, and that test failed when the rule refused every year that begins with `000`.
 
 The notes:
 
@@ -144,22 +148,25 @@ The notes:
 - accepts each of the four stages, with the other fields validated
 - turns the optional fields into `null` when they are emptied. `null` matters here: Prisma reads `undefined` as "leave this field alone", and the old value would stay
 - rejects the stage %p, with `it.each`, for a name outside the four, a name in another case, an empty value, `toString`, `null` and the number 1
+- rejects %p, a day in the year 0000, with the message for a wrong date, with `it.each`, for the two days of the create input
 - rejects a wrong field when the stage is valid
 - reports a wrong stage together with the other wrong fields
 
 ## Unit tests: CSV rows
 
-In `app/lib/csv-rows.test.ts`. `readCsvRows`, in `app/lib/csv-rows.ts`, takes the bytes of a CSV file and returns either its applications, each with its row number, or the reasons for refusing the whole file. Each row goes through `validateApplicationEdit`, so the rules are the forms' own. Only the reasons for a wrong stage and a wrong date are the file's own (ADR 0037). No page calls the function yet.
+In `app/lib/csv-rows.test.ts`. `readCsvRows`, in `app/lib/csv-rows.ts`, takes the bytes of a CSV file and returns either its applications, each with its row number, or the reasons for refusing the whole file. Each row goes through `validateApplicationEdit`, so the rules are the forms' own. Only the reasons for a wrong stage and a wrong date are the file's own (ADR 0037). `processImport` calls the function, and its own tests are under "Integration tests".
 
 Each test builds its file from text, so every case is written out in full. The tests check the exact text of each reason, because a person reads it to correct the file.
 
 A file is checked in three steps, and each step stops the next:
 
-1. The text: not UTF-8, semicolons between the columns, or a malformed double quote. One reason, because the rest of the file cannot be read reliably.
+1. The text: not UTF-8, a NUL character, semicolons between the columns, or a malformed double quote, in that order. One reason, because the rest of the file cannot be read reliably.
 2. The shape: every problem of the header, no rows, and more than 1,000 rows, reported together.
 3. The rows: every invalid row, each with one reason for each wrong column.
 
 Names only. All but two were seen failing first, against a version of the function that accepted every file and returned no rows. The two written after their code, text after a closing double quote and each problem of the header named once, failed when that part of the code was removed.
+
+The rules for the NUL character and for the year 0000 came later (ADR 0037, amendment). Their tests were seen failing first, against the function without them. A NUL in a cell and both days of the year 0000 were accepted. The other files with a NUL were refused for the wrong reasons: an unknown column whose name held the NUL, a double quote inside a cell, or semicolons. The file made only of NUL characters got four reasons.
 
 The header:
 
@@ -179,6 +186,8 @@ The text:
 
 - accepts a file that begins with a byte order mark, and reads its first column as title
 - refuses a file that is not UTF-8, and asks for UTF-8, with `Café` saved as Windows-1252
+- refuses %s, and says that the file has a character that cannot be saved, with `it.each`, for a NUL in a cell, a NUL in the header, two UTF-16 files with no byte order mark, one with its header in double quotes and one with semicolons between its columns, and a file made only of NUL characters
+- refuses a UTF-16 file with a byte order mark as not UTF-8, although it is full of NUL characters
 - accepts rows that end in %s, with `it.each`, for CRLF, LF, and both in the same file
 - reads a cell in double quotes whole, with its commas, doubled quotes and line breaks
 - refuses an unclosed double quote, and gives the row where the quoted cell begins
@@ -208,8 +217,8 @@ The rules of each row:
 - accepts the stage %s, with `it.each`, for the four
 - gives an empty stage cell the stage Saved
 - refuses the stage %p, and lists the four, with `it.each`, for `applied`, `toString`, `Archived` and ` Applied`
-- turns the date into that day at midnight UTC
-- refuses the date %p, and shows the format with an example, with `it.each`, for `19/12/2026` and `2026-02-30`
+- turns the date %p into that day at midnight UTC, with `it.each`, for `2026-12-19` and `0001-01-01`
+- refuses the date %p, and shows the format with an example, with `it.each`, for `19/12/2026`, `2026-02-30`, `0000-01-01` and `0000-12-31`
 - lists every invalid row in order, with each wrong column and its reason
 - does not check the rows of a file that has a problem
 
@@ -231,6 +240,7 @@ Checked by running them in Node with `csv-parse` 7.0.3, and in the package's own
 | `max_record_size` | 0 by default: no limit, so an unclosed double quote is reported at the end of the file, not at a size |
 | `new TextDecoder("utf-8", { fatal: true })` on bytes that are not UTF-8, such as `é` saved as Windows-1252, the byte `E9` | Throws a `TypeError` |
 | The same decoder on a file that begins with `EF BB BF` | Leaves the byte order mark out of the text, because `ignoreBOM` is false by default |
+| The same decoder on UTF-16 text in ASCII characters, with no byte order mark | Accepts it, with a NUL after each character. With the byte order mark, `FF FE`, it throws |
 
 ### How they were seen failing
 
@@ -243,13 +253,17 @@ Once every test passed, the function was broken in these ways, one at a time. Ea
 | Empty lines skipped by `csv-parse` | skips the blank row "", which numbered the next row 3; and the same numbers each time |
 | The semicolons checked only after the whole file is read | asks for commas when a file separated by semicolons has a cell in quotes: it gave the reason for a double quote on row 2 |
 | Blank rows counted as rows | a file whose rows are all blank; and blank rows left out of the limit |
-| A decoder that does not refuse invalid UTF-8 | refuses a file that is not UTF-8: the company was read as `Caf�` |
+| A decoder that does not refuse invalid UTF-8 | refuses a file that is not UTF-8: the company was read as `Caf�`; and the UTF-16 file with a byte order mark, which got the reason for a NUL |
+| The NUL looked for before the check for UTF-8 | the UTF-16 file with a byte order mark: it got the reason for a NUL |
+| The NUL looked for only after the whole text is read | the two UTF-16 files with no byte order mark: they got the reasons for a double quote and for semicolons |
+| The NUL looked for only in the header | a NUL in a cell: the file was accepted |
+| Every year that begins with `000` refused | turns the date 0001-01-01 into that day |
 | A decoder that keeps the byte order mark | accepts a file that begins with a byte order mark: the first column was read as an unknown name |
 | Only the first problem of the header reported | both cases of "compares the names exactly", and every problem of the header at once |
 | The rows checked until the first invalid one | lists every invalid row in order |
 | A blank row that does not allow spaces | a file whose rows are all blank; and the blank row "  ,  " |
-| No default stage | gives an empty stage cell the stage Saved, and the other 20 tests of a file accepted with no stage |
-| The forms' reasons for the stage and the date | the four stage refusals, the two date refusals, and every invalid row in order |
+| No default stage | gives an empty stage cell the stage Saved, and the other 21 tests of a file accepted with no stage |
+| The forms' reasons for the stage and the date | the four stage refusals, the four date refusals, and every invalid row in order |
 
 ## Unit tests: application id
 
@@ -340,7 +354,7 @@ The first signing test passed against the first version, because the address, th
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
 
-They call the data-access functions in `app/lib/applications.ts` and `app/lib/imports.ts` directly, so the Server Actions stay thin. The tests of the imports' rules write with Prisma directly instead, because they check the database's own rules.
+They call the functions in `app/lib/applications.ts`, `app/lib/imports.ts` and `app/lib/process-import.ts` directly, so the Server Actions stay thin. The tests of the imports' rules write with Prisma directly instead, because they check the database's own rules.
 
 ### Written
 
@@ -350,6 +364,8 @@ In `app/lib/applications.integration.test.ts`:
 - a new application can have neither a date nor notes
 - the database refuses empty notes, notes made only of white space and 5,001 characters, with `test.each`. These tests write with Prisma directly, because the validation would stop the values first
 - the database accepts notes of 5,000 characters
+- the list shows the applications of one import in the order of the file, also after the first of them is edited
+- in the list, an application added after an import stays above its applications, and one added before it stays below
 - a user can delete their own application: the result is `true`, and the row is gone
 - deleting one application leaves the user's other applications
 - a user cannot delete another user's application: the result is `false`, and the row is still there
@@ -364,6 +380,8 @@ In `app/lib/applications.integration.test.ts`:
 To show that the reading and editing tests can fail, `userId` was removed from the `where` of `findApplication` and `setApplicationDetails`: the two tests about another user's application failed. With it restored, every test passed.
 
 The tests for the date and the notes were written before the change to `findApplication` and `setApplicationDetails`. The three that read, edit and empty the two fields failed first. The type check does not find that fault: both functions name their fields one by one, and a field left out is not an error.
+
+The first test of the list's order failed before the change to `listApplications`: once the first application was edited, it moved below the others. The second passed before the change, because it checks what the new order has to keep. It failed when the list was sorted by the row number before the time: the application added after the import moved below it. Both failed when the last row came first.
 
 In `app/lib/imports.integration.test.ts`, the rules of ADR 0038. A test that expects a refusal checks the name of the constraint in the error, so that another constraint cannot pass for it.
 
@@ -418,6 +436,51 @@ Starting an import, with `startImport` (ADR 0040). Each test gives it an S3 clie
 
 The five were seen failing first, against a version that recorded the import before it signed, with the key `<user id>/file`, and used a bucket name of its own when `IMPORTS_BUCKET` was missing. The first failed on the key, the second on the unique file key, the third on the import left in progress, and the last two because the version signed a form instead of refusing.
 
+In `app/lib/process-import.integration.test.ts`, `processImport` (ADR 0041). Each test creates an import and gives the function its key and the bytes of a file, so none needs S3 or SQS.
+
+A valid file:
+
+- a valid file becomes one application for each row, with its fields and its row number, and finishes the import with their number. The file has the six columns and a blank row in the middle, so the second application has row number 4
+- the applications belong to the import's owner, even when the file key starts with another user's id
+- the first and the last day that a date can have are saved, and PostgreSQL gives the same days back, for `0001-01-01` and `9999-12-31`
+
+A refused file:
+
+- a file with %s refuses the import, with exactly what readCsvRows gives, and saves no application, with `test.each`, for a problem, and one invalid row among valid ones
+- a missing file refuses the import, and asks for the file again
+- a file with %s refuses the import, with the NUL reason as its only file problem, with `test.each`, for a NUL in a cell, and UTF-16 text with no byte order mark
+
+The same file again:
+
+- processing a finished import again with %s changes nothing: an edit stays, and a deleted application does not come back, with `test.each`, for the same file and no file
+- processing a refused import again with %s changes nothing: it keeps its reasons, and no application is saved, with `test.each`, for the same file, a valid file and no file
+- a key that no import has makes the function fail with %s: the error names the key, and nothing is saved, with `test.each`, for a valid file, a refused file and no file
+- two runs of the same file at the same time save each row once, and neither fails. A transaction holds the import's row until PostgreSQL's `pg_stat_activity` shows that both runs wait for it, so they always overlap
+
+A save that fails in the middle:
+
+- when the database refuses %s, nothing is saved and the import stays in progress, and the next run saves every row once, with `test.each`, for a row, and the state `Finished`. A temporary check constraint, `forced_failure_check`, makes the database refuse it, and is removed after each of these tests, even one that fails
+
+All 19 were seen failing first, against a version that saved nothing and always answered `Finished`. Then the function was broken in these ways, one at a time, and every test passed again once the code was restored:
+
+| The fault | The tests that failed |
+|---|---|
+| The rows numbered by their position among the rows saved | the valid file: the second application had row number 3 |
+| The row count taken from the last row's number | the valid file: 3 instead of 2 |
+| The owner taken from the file key | the import's owner: the composite foreign key refused the rows. With that key removed from the test database, the import's owner got no application |
+| The day built with `Date.UTC`, which reads the year 1 as 1901 | the first and the last day |
+| The reasons shortened before they are saved | the five refusals, and the three cases of a refused import processed again, which compare the reasons too |
+| A missing file read as an empty one | the missing file: it got the reason for a file with no rows |
+| No check for the NUL in `readCsvRows` | both files with a NUL: PostgreSQL refused the row of the first and the reason of the second, and the function failed |
+| The update matching the key and not the state | the finished and the refused imports processed again, and the two runs at the same time |
+| The file saved over a finished or a refused import, skipping the rows already there | the finished and the refused imports processed again: the deleted application came back, and a refused import became finished |
+| A key that no import has answered as already processed | its three cases |
+| Prisma's own error, `P2025`, left to reach the caller | the same three, because that error does not name the key, the finished and the refused imports processed again, and the two runs at the same time |
+| The state read first, and the import then updated by its key alone | only the two runs at the same time: the second failed on the unique constraint. With that constraint removed from the test database, both runs answered `Finished` |
+| The state saved first, and the rows after it | only the refused row: the import was finished, with no application |
+| The rows saved first, and the state after them | the refused state: the three applications stayed, with the import in progress; and the two runs at the same time |
+| Every database error answered as already processed | both saves that fail in the middle |
+
 ### Facts behind the import tests
 
 Checked on the test database with Prisma ORM 7.10.1.
@@ -428,6 +491,10 @@ Checked on the test database with Prisma ORM 7.10.1.
 | The two reason columns as `TEXT` instead of JSONB | The reasons still come back unchanged through Prisma, which turns the JSON into text and back. The round-trip test shows that the reasons are kept, not that the columns are JSONB |
 | A unique or a foreign key violation | Prisma's error names the constraint, as in "Unique constraint failed on the constraint: `applications_import_id_row_number_key`" |
 | A check constraint violation | Prisma's error quotes PostgreSQL's message, which names the constraint |
+| `prisma.import.update()` that also creates applications, with `createMany` inside it | One transaction: an `UPDATE` that matches the file key and the state, one `INSERT` with every row, and a `COMMIT`. A list of rows in `create` sends the same SQL |
+| The same update, when nothing matches | A `ROLLBACK` and the error `P2025`, both when no import has the key and when its import is no longer in progress |
+| The same update, with 1,000 rows | Every application has the same `created_at`, so the time alone gives the list no order for them |
+| A NUL in a text column, a NUL in a JSONB column, and a day in the year 0000 | PostgreSQL refuses each one, with the codes `22021`, `22P05` and `22008` |
 
 ### How they run
 
@@ -444,7 +511,7 @@ Checked on the test database with Prisma ORM 7.10.1.
 
 - creating a valid application stores it with the stage Saved and the right owner
 - an invalid submission stores nothing
-- listing returns only the signed-in user's applications, newest first
+- listing returns only the signed-in user's applications
 - a database failure returns the error result and never reports success
 
 ## End-to-end tests

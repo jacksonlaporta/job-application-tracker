@@ -36,6 +36,9 @@ const ALLOWED_COLUMNS = `The only columns are ${list(COLUMNS, "conjunction")}, w
 const NOT_UTF8 =
   'The file is not in UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
 
+const NUL_CHARACTER =
+  'The file has a character that cannot be saved (code 0), which usually means that it was not saved as UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
+
 const SEMICOLONS =
   'The columns are separated by semicolons. Save the file with commas between the columns, such as "CSV UTF-8 (Comma delimited)" in Excel.';
 
@@ -217,6 +220,10 @@ export function readCsvRows(bytes: Uint8Array): CsvRowsResult {
 
   if (text === null) {
     return { ok: false, fileProblems: [NOT_UTF8] };
+  }
+
+  if (text.includes("\0")) {
+    return { ok: false, fileProblems: [NUL_CHARACTER] };
   }
 
   const read = readRecords(text);

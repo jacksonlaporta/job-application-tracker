@@ -1,6 +1,6 @@
 # ADR 0037: The rows of a CSV file follow the forms' rules, and one invalid row refuses the file
 
-- Status: Accepted
+- Status: Accepted. The NUL character and the year 0000 were refused on 28 December 2026: see the amendment at the end
 - Date: 22 December 2026
 
 ## Context
@@ -87,3 +87,27 @@ Option B for an invalid row, option A for the date, option B for a file separate
 - A file saved with semicolons, or as anything other than UTF-8, has to be saved again before it can be imported.
 - The same file always gives its rows the same numbers, so a later change can use the number to refuse a row saved twice.
 - Accepting semicolons, other date formats, or column names matched on a screen remain possible later, without refusing a file that is accepted now.
+
+## Amendment, 28 December 2026: the NUL character and the year 0000
+
+The rules above accept two values that PostgreSQL cannot store. The save would then fail each time, and the import would stay in progress for ever, with no reason:
+
+- The NUL character, code 0. PostgreSQL stores it neither in text nor in JSONB (PostgreSQL 18, "Character Types" and "JSON Types"). In a cell, the database refuses the rows. In the header, it refuses the reason, which quotes the column's name. A UTF-16 file with no byte order mark is full of NUL characters. When its text is ASCII only, it is also valid UTF-8, so the check for UTF-8 lets it through.
+- A day in the year 0000. Zod's `z.iso.date()` accepts it, and PostgreSQL refuses it, because "there is no `0 AD`" (PostgreSQL 18, "Date/Time Functions and Operators").
+
+Options for the NUL:
+
+- A. Refuse the whole file, with a reason of its own. For: one rule, wherever the character is, and the reason says how to save the file.
+- B. An invalid row for a NUL in a cell, and a problem of the file for one in the header. Against: two rules, and a UTF-16 file with its header in double quotes would get a reason about quotes, which is wrong.
+- C. Remove the character. Against: the text saved would differ from the file, with no warning.
+
+Decision: option A.
+
+- `readCsvRows` looks for the character after the check for UTF-8, and before it reads the separators, the quotes and the header. The reason is: `The file has a character that cannot be saved (code 0), which usually means that it was not saved as UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.`
+- The date rule in `app/lib/validation.ts`, which the forms and the file share, refuses a day in the year 0000. The forms keep their message, "Enter a valid date", and a row gets the reason that a wrong date already has.
+
+Consequences of the amendment:
+
+- Any day that the app accepts, from 1 January 0001 to 31 December 9999, can be saved.
+- `processImport` now calls `readCsvRows` (ADR 0041), so the reasons it gives are saved on the import.
+- The forms do not check for a NUL. The database refuses it, and nothing is saved, as before.

@@ -3,7 +3,7 @@ import type { ApplicationEdit, NewApplication } from "./validation";
 
 export async function listApplications(userId: number) {
   return prisma.application.findMany({
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { rowNumber: "asc" }],
     where: { userId },
   });
 }

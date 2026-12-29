@@ -4,6 +4,10 @@ function csv(text: string) {
   return new TextEncoder().encode(text);
 }
 
+function utf16(text: string) {
+  return new Uint8Array(Buffer.from(text, "utf16le"));
+}
+
 function application(
   row: number,
   title: string,
@@ -32,6 +36,9 @@ const NO_ROWS =
 
 const NOT_UTF8 =
   'The file is not in UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
+
+const NUL_CHARACTER =
+  'The file has a character that cannot be saved (code 0), which usually means that it was not saved as UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
 
 const SEMICOLONS =
   'The columns are separated by semicolons. Save the file with commas between the columns, such as "CSV UTF-8 (Comma delimited)" in Excel.';
@@ -186,6 +193,28 @@ describe("readCsvRows", () => {
       ]);
 
       expect(readCsvRows(windows1252)).toEqual({ ok: false, fileProblems: [NOT_UTF8] });
+    });
+
+    it.each([
+      ["a NUL in a cell", csv("title,company\nSoftware\0Engineer,Google\n")],
+      ["a NUL in the header", csv("title\0,company\nSoftware Engineer,Google\n")],
+      [
+        "a UTF-16 file with no byte order mark and its header in double quotes",
+        utf16('"title","company"\n"Software Engineer","Google"\n'),
+      ],
+      [
+        "a UTF-16 file with no byte order mark and semicolons between its columns",
+        utf16("title;company\nSoftware Engineer;Google\n"),
+      ],
+      ["a file made only of NUL characters", new Uint8Array(1024)],
+    ])("refuses %s, and says that the file has a character that cannot be saved", (_, file) => {
+      expect(readCsvRows(file)).toEqual({ ok: false, fileProblems: [NUL_CHARACTER] });
+    });
+
+    it("refuses a UTF-16 file with a byte order mark as not UTF-8, although it is full of NUL characters", () => {
+      const file = new Uint8Array([0xff, 0xfe, ...utf16("title,company\nSoftware Engineer,Google\n")]);
+
+      expect(readCsvRows(file)).toEqual({ ok: false, fileProblems: [NOT_UTF8] });
     });
 
     it.each([
@@ -446,20 +475,19 @@ describe("readCsvRows", () => {
       },
     );
 
-    it("turns the date into that day at midnight UTC", () => {
+    it.each([
+      ["2026-12-19", "2026-12-19T00:00:00.000Z"],
+      ["0001-01-01", "0001-01-01T00:00:00.000Z"],
+    ])("turns the date %p into that day at midnight UTC", (appliedOn, expected) => {
       expect(
-        readCsvRows(csv("title,company,applied_on\nSoftware Engineer,Google,2026-12-19\n")),
+        readCsvRows(csv(`title,company,applied_on\nSoftware Engineer,Google,${appliedOn}\n`)),
       ).toEqual({
         ok: true,
-        rows: [
-          application(2, "Software Engineer", "Google", {
-            appliedOn: new Date("2026-12-19T00:00:00.000Z"),
-          }),
-        ],
+        rows: [application(2, "Software Engineer", "Google", { appliedOn: new Date(expected) })],
       });
     });
 
-    it.each(["19/12/2026", "2026-02-30"])(
+    it.each(["19/12/2026", "2026-02-30", "0000-01-01", "0000-12-31"])(
       "refuses the date %p, and shows the format with an example",
       (appliedOn) => {
         expect(
