@@ -10,6 +10,7 @@ export interface ImportsStackProps extends cdk.StackProps {
 
 export class ImportsStack extends cdk.Stack {
   public readonly bucket: s3.IBucket;
+  public readonly queue: sqs.IQueue;
 
   constructor(scope: Construct, id: string, props: ImportsStackProps) {
     super(scope, id, props);
@@ -25,6 +26,7 @@ export class ImportsStack extends cdk.Stack {
       visibilityTimeout: cdk.Duration.minutes(1),
       deadLetterQueue: { queue: deadLetterQueue, maxReceiveCount: 5 },
     });
+    this.queue = queue;
 
     const bucket = new s3.Bucket(this, "Bucket", {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,

@@ -9,6 +9,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
 import { databaseSecrets } from "./database-secrets";
 
@@ -23,6 +24,7 @@ export interface ServiceStackProps extends cdk.StackProps {
   readonly cognitoDomain: string;
   readonly cognitoClientId: string;
   readonly importsBucket: s3.IBucket;
+  readonly importsQueue: sqs.IQueue;
 }
 
 export class ServiceStack extends cdk.Stack {
@@ -47,25 +49,28 @@ export class ServiceStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
+    const image = ecs.ContainerImage.fromEcrRepository(
+      props.repository,
+      imageTag.valueAsString,
+    );
+
+    const taskSize = {
+      cpu: 256,
+      memoryLimitMiB: 512,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+    };
+
     const taskDefinition = new ecs.FargateTaskDefinition(
       this,
       "TaskDefinition",
-      {
-        family: "tracker",
-        cpu: 256,
-        memoryLimitMiB: 512,
-        runtimePlatform: {
-          cpuArchitecture: ecs.CpuArchitecture.ARM64,
-          operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
-        },
-      },
+      { family: "tracker", ...taskSize },
     );
 
     taskDefinition.addContainer("app", {
-      image: ecs.ContainerImage.fromEcrRepository(
-        props.repository,
-        imageTag.valueAsString,
-      ),
+      image,
       portMappings: [{ containerPort: 3000 }],
       environment: {
         HOSTNAME: "0.0.0.0",
@@ -134,5 +139,60 @@ export class ServiceStack extends cdk.Stack {
     new cdk.CfnOutput(this, "LoadBalancerDnsName", {
       value: loadBalancer.loadBalancerDnsName,
     });
+
+    const workerTaskDefinition = new ecs.FargateTaskDefinition(
+      this,
+      "WorkerTaskDefinition",
+      { family: "tracker-import-worker", ...taskSize },
+    );
+
+    workerTaskDefinition.addContainer("import-worker", {
+      image,
+      command: ["node", "build/import-worker.mjs"],
+      environment: { IMPORTS_QUEUE_URL: props.importsQueue.queueUrl },
+      secrets: databaseSecrets(props.database),
+      healthCheck: {
+        command: [
+          "CMD-SHELL",
+          'test -n "$(find /tmp/import-worker-heartbeat -mmin -2)"',
+        ],
+        interval: cdk.Duration.seconds(30),
+        timeout: cdk.Duration.seconds(5),
+        retries: 3,
+      },
+      logging: ecs.LogDrivers.awsLogs({ streamPrefix: "worker", logGroup }),
+    });
+
+    workerTaskDefinition.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["sqs:ReceiveMessage", "sqs:DeleteMessage"],
+        resources: [props.importsQueue.queueArn],
+      }),
+    );
+    workerTaskDefinition.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:GetObject"],
+        resources: [props.importsBucket.arnForObjects("*")],
+      }),
+    );
+    workerTaskDefinition.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:ListBucket"],
+        resources: [props.importsBucket.bucketArn],
+      }),
+    );
+
+    const workerService = new ecs.FargateService(this, "WorkerService", {
+      serviceName: "tracker-import-worker",
+      cluster: props.cluster,
+      taskDefinition: workerTaskDefinition,
+      desiredCount: 1,
+      minHealthyPercent: 100,
+      maxHealthyPercent: 200,
+      circuitBreaker: { enable: true, rollback: false },
+      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      assignPublicIp: true,
+    });
+    workerService.connections.allowToDefaultPort(props.database);
   }
 }

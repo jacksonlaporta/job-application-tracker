@@ -1,7 +1,9 @@
-import { expect, test, type Page, type Request, type Route } from "@playwright/test";
+import { expect, type Page, type Request, type Route } from "@playwright/test";
 import { Client } from "pg";
-import { BUCKET_ADDRESS } from "./fake-aws";
+import { BUCKET_ADDRESS, FAKE_AWS_ENVIRONMENT } from "./fake-aws";
+import { s3Event } from "./fake-aws-server";
 import { signInAsNewUser } from "./sign-in";
+import { test } from "./worker-process";
 
 const CSV = "title,company\nData analyst,Brackenfield Rail\n";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
@@ -105,6 +107,48 @@ test("a signed-in user uploads a CSV file straight to S3, under the key of their
   expect(typeof file === "string" ? file : [file?.name, await file?.text()]).toEqual([
     "applications.csv",
     CSV,
+  ]);
+});
+
+test("the worker saves an uploaded file, and its applications appear in the list in the order of the file", async ({
+  context,
+  page,
+  aws,
+  startWorker,
+}) => {
+  const bucket = FAKE_AWS_ENVIRONMENT.IMPORTS_BUCKET;
+  const userId = await signInAsNewUser(context);
+  const uploads = await standInForS3(page, answerWith(204));
+  await startWorker();
+
+  await page.goto("/imports/new");
+  await chooseFile(
+    page,
+    "applications.csv",
+    Buffer.from(
+      "title,company\nData analyst,Brackenfield Rail\nBackend engineer,Tollbridge Freight\nDesigner,Oakmere Studio\n",
+    ),
+  );
+  await page.getByRole("button", { name: "Upload file" }).click();
+  await expect(
+    page.getByText("Received applications.csv. The import is in progress."),
+  ).toBeVisible();
+
+  const form = await formOf(uploads[0]);
+  const key = String(form.get("key"));
+  aws.files.set(`${bucket}/${key}`, await new Response(form.get("file")).bytes());
+  aws.queue({ message: s3Event({ bucket, key }) });
+  await aws.idle();
+
+  expect(await importsOf(userId)).toEqual([{ file_key: key, state: "Finished" }]);
+  expect(aws.requests).toContain("credentials");
+  expect(aws.requests).toContain("delete delivery 1");
+
+  await page.goto("/");
+  await expect(page.getByRole("main").getByRole("listitem")).toContainText([
+    "Data analyst",
+    "Backend engineer",
+    "Designer",
   ]);
 });
 

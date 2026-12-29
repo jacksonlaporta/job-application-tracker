@@ -350,11 +350,39 @@ How they were seen failing:
 
 The first signing test passed against the first version, because the address, the bucket field and the credential come from the SDK. It failed when another bucket was signed.
 
+## Unit tests: the import message
+
+In `app/lib/import-message.test.ts`. `readImportMessage`, in `app/lib/import-message.ts`, reads the body of a message of the import queue. It gives the bucket and the key of each file that S3 announces, or says that the message is the one that S3 sends to test the notification, `s3:TestEvent`. S3 writes the key as in a URL, with `+` for a space, so the function decodes it (ADR 0042).
+
+- gives the bucket and the key of the file that S3 announces
+- reads the key %s, encoded as in a URL, as %s, with `it.each`, for `42/a+file%C3%A9`, which is `42/a fileé`, and `42/1%2B1`, which is `42/1+1`
+- gives both files of an event with two records, in order
+- recognises S3's test message
+- fails for %s, with `it.each`, for text that is not JSON, an empty text, JSON that is neither of the two, another event of S3, `null`, records that are not a list, an event with no records, a record with no key, with an empty key and with no bucket, a record that is `null`, a second record with no key, and a key that is badly encoded
+
+All 18 were seen failing first, against a version that gave no files for any body. Then the function was broken in these ways, one at a time, and every test passed again once the code was restored:
+
+| The fault | The tests that failed |
+|---|---|
+| The key not decoded | both encoded keys, and the key that is badly encoded |
+| `+` turned into a space after the decoding, not before | the key `42/1%2B1` |
+| `+` left as it is | the key `42/a+file%C3%A9` |
+| Only the first record read | the event with two records, and the second record with no key |
+| The records read from the last to the first | the event with two records |
+| The test message not recognised | its own test |
+| Any message with an `Event` taken for the test message | another event of S3 |
+| An empty list of records accepted | an event with no records |
+| Neither the bucket nor the key checked | the five records that lack one |
+| Only the key checked | a record with no bucket |
+| An empty key accepted | a record with an empty key |
+| A fixed bucket name returned | the first test |
+| Text that is not JSON taken for the test message | text that is not JSON, and an empty text |
+
 ## Integration tests
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
 
-They call the functions in `app/lib/applications.ts`, `app/lib/imports.ts` and `app/lib/process-import.ts` directly, so the Server Actions stay thin. The tests of the imports' rules write with Prisma directly instead, because they check the database's own rules.
+They call the functions in `app/lib/applications.ts`, `app/lib/imports.ts`, `app/lib/process-import.ts` and `app/lib/import-worker.ts` directly, so the Server Actions and the worker's entry file stay thin. The tests of the imports' rules write with Prisma directly instead, because they check the database's own rules.
 
 ### Written
 
@@ -481,6 +509,65 @@ All 19 were seen failing first, against a version that saved nothing and always 
 | The rows saved first, and the state after them | the refused state: the three applications stayed, with the import in progress; and the two runs at the same time |
 | Every database error answered as already processed | both saves that fail in the middle |
 
+In `app/lib/import-worker.integration.test.ts`, `runImportWorker`, the loop of the background worker (ADR 0042). Each test starts the loop with the test database, a folder of its own for the sign of life, and clients that send their requests to a local server, `e2e/fake-aws-server.ts`, which answers in the place of SQS and S3:
+
+- A test gives the server the queue's answers, in order: a message, no message or a refusal. Once they are used up, the server holds the worker's next request, as the queue does while it has no message. The test then knows that the worker has finished its work, with no wait of a fixed time.
+- The server holds the files of S3, each under its bucket and its key. For a key with no file it answers `NoSuchKey`, and for a file marked as refused `AccessDenied`, as S3 does.
+- The server records each request, and a test can look at the database or at the sign of life before the request is answered.
+
+A file and its message:
+
+- a valid file becomes one application for each row, and its message is deleted only when the import is finished. The state is read from the database as the request to delete the message arrives
+- a file with an invalid row refuses the import, and its message is deleted
+- a file that S3 no longer has refuses the import, asks for the file again, and its message is deleted
+- a message that fails stays in the queue, and the next one is processed, when %s, with `test.each`, for S3 refusing to give the file, no import with the key, the database refusing the save, and a message that cannot be read. The database refuses the save with the temporary constraint of the tests above
+- the same message delivered twice saves each row once, and is deleted both times
+- when the queue refuses to delete a message, the worker logs the error and goes on, and the next delivery saves nothing and is deleted
+- S3's test message is deleted, and S3 receives no request
+- a message with two files is deleted only after both have ended
+- when the first of two files fails, the second is still processed, and the message is not deleted
+- every request asks for one message: the first does not wait, and the others wait up to 20 seconds
+
+The start and the sign of life. In all of these but the second and the last, the server looks for the sign of life as each request arrives, and removes it, so the next request shows whether the worker has written it again:
+
+- while the queue refuses the requests of the start, the worker logs the error, tries again and gives no sign of life
+- with no address for the queue, the worker stays running, names the missing variable and gives no sign of life
+- the sign of life is written again at each turn, with an empty queue and after an error of the queue
+- the sign of life is written again after a file that has %s, with `test.each`, for ended and failed
+- the sign of life is written after the last file, before its message is deleted
+- while S3 does not answer, the sign of life is not written again. The message comes with the queue's second answer, so its file is read in an ordinary turn, not at the start
+
+Of the 20, 19 were seen failing first, against a version that asked for up to 10 messages at a time, waited 5 seconds, deleted each message without reading it, hid every error and gave no sign of life. The test of S3's test message passed against it, and failed when that message was left in the queue. Then the loop was broken in these ways, one at a time, and every test passed again once the code was restored:
+
+| The fault | The tests that failed |
+|---|---|
+| The message deleted before its files are read | the valid file: its import was still in progress at the delete; the failures other than the message that cannot be read; both tests of two files; and the three signs of life after a file |
+| The message deleted even when a file failed | the same three failures, and the first of two files that fails |
+| A message that cannot be read deleted | its own case |
+| The message deleted after its first file | the two files: the second import was still in progress at the delete; and the sign of life after a file that has ended |
+| The files after a failed one skipped | the first of two files that fails, and the sign of life after a file that has failed |
+| A missing file taken for a failure | the file that S3 no longer has |
+| Every error of S3 taken for a missing file | S3 refusing to give the file, and the first of two files that fails |
+| An import already processed taken for a failure | the same message delivered twice, and the refused delete |
+| A refused delete taken for a failed turn | the refused delete: the worker logged the wrong error |
+| S3's test message left in the queue | its own test |
+| Up to 10 messages asked for at a time | the test of every request, and the five tests that look for the sign of life at each request |
+| A first request that waits | the same six |
+| No request that waits | the test of every request, the start, each turn, and the sign of life after the last file |
+| The first sign of life given before the queue has answered | the five tests that look for the sign of life at each request |
+| Each turn's sign of life given after the queue has answered | each turn, and the sign of life after the last file |
+| No sign of life after a file | after a file that has ended, after one that has failed, and after the last file |
+| A sign of life only after a file that has ended | after a file that has failed |
+| The last sign of life given after the message is deleted | after the last file |
+| The sign of life given by a timer, from the queue's first answer or only once the start has ended | while S3 does not answer, and no other test |
+| An error at the start that ends the worker | the start, and no address for the queue |
+| An error of the queue that ends the worker | each turn |
+| The queue's address not checked | no address for the queue |
+| The bucket's name fixed, not read from the message | 15 tests |
+| The message of the first request ignored | 15 tests |
+| Every file read as an empty one | 12 tests |
+| The outcome not logged | the valid file, the file with an invalid row, and the same message delivered twice |
+
 ### Facts behind the import tests
 
 Checked on the test database with Prisma ORM 7.10.1.
@@ -495,6 +582,20 @@ Checked on the test database with Prisma ORM 7.10.1.
 | The same update, when nothing matches | A `ROLLBACK` and the error `P2025`, both when no import has the key and when its import is no longer in progress |
 | The same update, with 1,000 rows | Every application has the same `created_at`, so the time alone gives the list no order for them |
 | A NUL in a text column, a NUL in a JSONB column, and a day in the year 0000 | PostgreSQL refuses each one, with the codes `22021`, `22P05` and `22008` |
+
+### Facts behind the worker's tests
+
+Checked with `@aws-sdk/client-sqs` and `@aws-sdk/client-s3` 3.1196.0 against the local server. The two marked "read" come from the code of those packages, and were not tried.
+
+| The input | What happens |
+|---|---|
+| An SQS client with no endpoint set, and a queue on another host | The requests go to the host of the queue's address. The client writes a warning for each one, because that host is not the Region's |
+| The same client, and an empty or an invalid address for the queue (read) | The requests go to the real SQS of the Region, so the worker checks for an empty address itself |
+| An S3 client with `AWS_ENDPOINT_URL_S3` set to a numeric address | The bucket goes in the path, with no setting for it |
+| An `AbortSignal` given with a request | When it aborts, the request fails at once with `AbortError` |
+| A request that gets no answer (read) | The S3 client sets no time limit, and the SQS client one of 15 minutes. So only the missing sign of life shows in time that the worker hangs. In the production image, the worker still waited for S3 after 3 minutes |
+| AWS keys in the variables, with `AWS_CONTAINER_CREDENTIALS_FULL_URI` set too | The keys are used, and nothing is asked over HTTP |
+| The worker's process once its loop has ended | Idle database connections keep it alive for 10 seconds, and one that waits for an answer keeps it alive for ever. So the entry file ends with `process.exit(0)` |
 
 ### How they run
 
@@ -543,11 +644,46 @@ How they were seen failing:
 
 The upload test passed against the first version, which sent the file the same way. It failed when the file came first.
 
+The background worker (ADR 0042). `e2e/worker-process.ts` copies the built file, `build/import-worker.mjs`, to an empty folder, and starts it there as a process of its own, with the test database. The local server of the integration tests answers in the place of SQS and S3. The worker gets only the variables written in that file, so none comes from the terminal. They hold no AWS keys: the local server gives the worker fake credentials over HTTP, through `AWS_CONTAINER_CREDENTIALS_FULL_URI`, as ECS does for a task. The two files that could hold AWS profiles are set to `/dev/null`. When a test fails, Playwright attaches the worker's output to it.
+
+In `e2e/imports.spec.ts`:
+
+- the worker saves an uploaded file, and its applications appear in the list in the order of the file. The test takes the key and the bytes that the page sent to S3, and gives them to the local server, with the message that S3 would send
+
+In `e2e/import-worker.spec.ts`:
+
+- with nothing listening at the database's address, the worker stays running, logs the error every 5 seconds, gives no sign of life and sends no request to the queue
+- on SIGTERM while it waits for a message, the worker exits with code 0
+- on SIGTERM while it waits to try the database again, the worker exits with code 0
+- on SIGTERM while the database accepts the connection and does not answer, the worker exits with code 0
+- on SIGTERM in the middle of a file, the worker ends the import, deletes the message, asks for no other and exits with code 0
+
+The first three `SIGTERM` tests give the worker 2 seconds. A limit of 5 would hide a fault: a worker whose pause of 5 seconds does not end with the signal exits just before it.
+
+How they were seen failing, one fault at a time:
+
+| The fault | The tests that failed |
+|---|---|
+| An entry file that does not listen for `SIGTERM` | the four `SIGTERM` tests: the signal ended the process |
+| A wait for a message that the signal does not end | while it waits for a message: the worker never exited |
+| A pause that the signal does not end | while it waits to try the database again: 4.8 seconds |
+| A first query that the signal does not end | while the database does not answer: the worker never exited |
+| No `process.exit` in the entry file | while it waits for a message, after 10 seconds; and while the database does not answer, where the worker never exited |
+| A signal that ends the process at once, or that leaves the message in the queue | in the middle of a file |
+| The queue asked before the database, or the database not asked | nothing listening at the database's address, on the requests to the queue; and the two `SIGTERM` tests with no database |
+| A failed start that ends the process | nothing listening at the database's address; and while it waits to try the database again, with exit code 1 |
+| A sign of life before the start, or another try after 1 second | nothing listening at the database's address |
+| A bundle that does not make its own `require` | all five |
+| The packages left out of the bundle | all five, and the uploaded file, whose message was never taken |
+| The rows numbered from the last to the first | the uploaded file, on the order of the list |
+| Credentials read only from the variables | the uploaded file, on the request for credentials |
+| The import left in progress | the uploaded file, on the import's state |
+
 How they are written:
 
 - Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
-- `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time.
-- The landing page test runs signed out. The others each sign in as a new user, so the tests do not depend on each other and can run at the same time. `signInAsNewUser` returns the new user's id, so a test can read that user's imports in the test database.
+- `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time. In one test of the worker, the local server holds S3's answer for half a second, so that `SIGTERM` comes before the file does.
+- The landing page test runs signed out, and the tests in `e2e/import-worker.spec.ts` open no page. The others each sign in as a new user, so the tests do not depend on each other and can run at the same time. `signInAsNewUser` returns the new user's id, so a test can read that user's imports in the test database.
 - The upload button stays disabled until the page is interactive, and Playwright clicks a button only once it is enabled, so no test submits the form before the page can check the file.
 
 ## Manual checks
@@ -594,7 +730,7 @@ How to reach the cases that the interface does not offer:
 
 ### Uploading a CSV file
 
-The end-to-end tests answer in S3's place, so S3's own CORS rule and size limit are checked here, by hand, on the deployed app (ADR 0040). No link leads to the page yet: open `/imports/new` by its address.
+The end-to-end tests answer in S3's place, so S3's own CORS rule and size limit are checked here, by hand, on the deployed app (ADR 0040). So are the worker's permissions to read the queue and the file (ADR 0042). No link leads to the page yet: open `/imports/new` by its address.
 
 Locally:
 
@@ -604,20 +740,13 @@ Locally:
 
 On AWS, between the deploy of `JobTrackerImports` and the approval of the release: `aws s3api get-bucket-cors` shows one rule, `POST` from the app's address alone, as in [Releasing a version](../README.md#releasing-a-version). The command prints the app's address, so it runs only in your own terminal.
 
-On AWS, after the release, at the page's address on the deployed app, with the browser's developer tools open. Run the AWS CLI commands in `infra/`, after `export AWS_PROFILE=<profile>`, and keep the bucket's name:
+On AWS, after the release, once the worker runs, as in [Checking the worker](../README.md#checking-the-worker). Work at the page's address on the deployed app, with the browser's developer tools open. Run the AWS CLI commands in `infra/`, after `export AWS_PROFILE=<profile>`, and keep the bucket's name:
 
 ```bash
 BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
-QUEUE=$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --output text)
 ```
 
 1. Before the upload, prepare the size check of step 3, because its 5 minutes start when the form is signed, as "Upload file" is chosen in step 2.
-
-   - Note the messages in the queue. Read the count only: receiving a message counts as a delivery (ADR 0039).
-
-     ```bash
-     aws sqs get-queue-attributes --queue-url "$QUEUE" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text
-     ```
 
    - Make a file of exactly 1,048,577 bytes:
 
@@ -627,7 +756,7 @@ QUEUE=$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --ou
 
    - Copy the two commands of step 3 into a new document in a text editor, and do not save it: the values of step 2 go into it. The signed fields go with `--form-string`, which sends a value as it is. Only the file goes with `-F`, where a value that starts with `@` or `<` names a file.
 
-2. Upload a small valid CSV file. The page says "Received" with the file's name, and "The import is in progress." The console shows no CORS error. In the Network panel, the POST to the bucket's address answers `204`. Its Payload shows the form's fields, `key` among them.
+2. Upload a small valid CSV file, with at least two rows. The page says "Received" with the file's name, and "The import is in progress." The console shows no CORS error. In the Network panel, the POST to the bucket's address answers `204`. Its Payload shows the form's fields, `key` among them.
 3. At once, within 5 minutes of choosing "Upload file", send the file of step 1 with the same signed form: S3 refuses it, and keeps the small file. Fill in each value from the request of step 2: its URL, and each field of its Payload. The signed fields hold `X-Amz-Security-Token`, a temporary token of the app's task role. They stay on your computer, in that unsaved document and in the terminal, and go nowhere else. Close the document without saving when the check ends. First note the small file's size and time, then send:
 
    ```bash
@@ -645,11 +774,12 @@ QUEUE=$(aws sqs get-queue-url --queue-name tracker-imports --query QueueUrl --ou
    ```
 
    S3 answers with an error, not `204 No Content`. Read the `Code` and the `Message` in the XML body of the answer: they must speak of the file's size. If they speak of the signature, of the policy's expiry or of a field, the check proves nothing: the form was refused for another reason. Start again from step 2, with a new upload. When the answer speaks of the size, run the `head-object` command again: it prints the same size and the same time as before. Delete `too-large.csv`.
-4. The small file is in the bucket, under the key of step 2, which starts with a number, the user's id, and a slash. Within a minute, the count of step 1 has grown by one for each upload of step 2: the refused file sent no message.
+4. The small file is in the bucket, under the key of step 2, which starts with a number, the user's id, and a slash. The worker has imported it: refresh the tracker, and the file's applications are at the top of the list, in the order of the file. This usually takes seconds, and sometimes a minute or more. The worker's log has one line for that key, `import.processed`, with the outcome `Finished`: the refused file sent no message. A second file accepted under the same key would add a line with the outcome `AlreadyProcessed`.
 
    ```bash
    aws s3api list-objects-v2 --bucket "$BUCKET" --query "Contents[].[Key, Size, LastModified]" --output text
+   aws logs tail /tracker/app --log-stream-name-prefix worker --since 15m
    ```
 
-5. Through the page, a file of exactly 1,048,576 bytes is received. Make it with `head -c 1048576 /dev/zero > exactly-1-mib.csv` and upload it. The page says "Received exactly-1-mib.csv. The import is in progress.", and `list-objects-v2` shows a new key with the size `1048576`.
+5. Through the page, a file of exactly 1,048,576 bytes is received. Make it with `head -c 1048576 /dev/zero > exactly-1-mib.csv` and upload it. The page says "Received exactly-1-mib.csv. The import is in progress.", and `list-objects-v2` shows a new key with the size `1048576`. The file holds only NUL characters, so the worker refuses it: its log has the line `import.processed` for the new key, with the outcome `Refused`, and the list shows nothing new.
 6. An action without a session: open the page in two tabs, sign out in one, then upload a file in the other. The page says "Your session has ended. Please sign in again.", and `list-objects-v2` shows no new key.
