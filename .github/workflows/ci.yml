@@ -76,23 +76,6 @@ jobs:
           docker build --platform linux/arm64 --target migrate -t "tracker-migrate:$TAG" .
           docker build --platform linux/arm64 -t "tracker:$TAG" .
 
-      - name: Get AWS credentials
-        id: credentials
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          mask-aws-account-id: true
-
-      - name: Push the images to Amazon ECR
-        run: |
-          REGISTRY=$(aws ecr describe-repositories --repository-names tracker --query "repositories[0].repositoryUri" --output text | cut -d / -f 1)
-          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
-          for IMAGE in tracker tracker-migrate; do
-            docker tag "$IMAGE:$TAG" "$REGISTRY/$IMAGE:$TAG"
-            docker push "$REGISTRY/$IMAGE:$TAG"
-          done
-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
@@ -102,6 +85,39 @@ jobs:
       - name: Install the CDK app
         working-directory: infra
         run: npm ci
+
+      - name: Get AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Check the stacks deployed by hand
+        id: stacks
+        working-directory: infra
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          STACKS=$(npx cdk list --no-ci | grep -vx -e JobTrackerMigration -e JobTrackerService) || fail "CDK could not list the stacks. Its error is above. Nothing was released."
+          TO_DEPLOY=""
+          for STACK in $STACKS; do
+            DIFF=$(npx cdk diff "$STACK" --app cdk.out --exclusively --method=template 2>&1) || { echo "$DIFF"; fail "CDK could not compare $STACK with the code. Its error is above. Nothing was released."; }
+            case "$DIFF" in
+              *"Number of stacks with differences: 0"*) echo "$STACK is deployed as in the code." ;;
+              *"Number of stacks with differences: "*) echo "$STACK is not deployed as in the code."; TO_DEPLOY+=" $STACK" ;;
+              *) fail "cdk diff did not say whether $STACK differs from the code. Nothing was released." ;;
+            esac
+          done
+          [[ -z "$TO_DEPLOY" ]] || fail "Not deployed as in the code:$TO_DEPLOY. Nothing was released. From an up-to-date main, run \"npx cdk deploy$TO_DEPLOY\" in infra/. Then select \"Re-run failed jobs\" in this run, and approve it again."
+
+      - name: Push the images to Amazon ECR
+        run: |
+          REGISTRY=$(aws ecr describe-repositories --repository-names tracker --query "repositories[0].repositoryUri" --output text | cut -d / -f 1)
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for IMAGE in tracker tracker-migrate; do
+            docker tag "$IMAGE:$TAG" "$REGISTRY/$IMAGE:$TAG"
+            docker push "$REGISTRY/$IMAGE:$TAG"
+          done
 
       - name: Deploy the migration task
         working-directory: infra
@@ -127,33 +143,59 @@ jobs:
       - name: Check the release
         run: |
           fail() { echo "::error::$1"; exit 1; }
-          aws ecs wait services-stable --cluster tracker --services tracker
-          read -r ROLLOUT TASK_DEFINITION < <(aws ecs describe-services --cluster tracker --services tracker --query "services[0].deployments[?status=='PRIMARY'] | [0].[rolloutState, taskDefinition]" --output text)
-          IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
-          echo "Rollout: $ROLLOUT. The service's task definition uses the image tagged ${IMAGE##*:}."
-          [[ "$ROLLOUT" == COMPLETED ]] || fail "The rollout is $ROLLOUT, not COMPLETED."
-          [[ "${IMAGE##*:}" == "$TAG" ]] || fail "ECS runs ${IMAGE##*:}, not $TAG: the release was rolled back."
           DIGEST=$(aws ecr describe-images --repository-name tracker --image-ids "imageTag=$TAG" --query "imageDetails[0].imageDigest" --output text)
           echo "ECR holds $DIGEST for $TAG."
-          TASKS=$(aws ecs list-tasks --cluster tracker --service-name tracker --desired-status RUNNING --query "taskArns" --output text)
-          [[ -n "$TASKS" && "$TASKS" != None ]] || fail "The service has no running task."
-          while read -r TASK_TASK_DEFINITION STATUS TASK_DIGEST; do
-            echo "A task is $STATUS with the image $TASK_DIGEST."
-            [[ "$TASK_TASK_DEFINITION" == "$TASK_DEFINITION" ]] || fail "A running task uses another task definition."
-            [[ "$STATUS" == RUNNING ]] || fail "A task is $STATUS, not RUNNING."
-            [[ "$TASK_DIGEST" == "$DIGEST" ]] || fail "A running task's image is not the one ECR holds for $TAG."
-          done < <(aws ecs describe-tasks --cluster tracker --tasks $TASKS --query "tasks[].[taskDefinitionArn, lastStatus, containers[0].imageDigest]" --output text)
+          read_service() {
+            NOT_READY=""
+            DEPLOYMENT=$(aws ecs describe-services --cluster tracker --services "$1" --query "services[?status=='ACTIVE'] | [0].deployments[?status=='PRIMARY'] | [0].[rolloutState, taskDefinition]" --output text)
+            read -r ROLLOUT TASK_DEFINITION <<< "$DEPLOYMENT"
+            [[ -n "$TASK_DEFINITION" ]] || fail "There is no active service named $1."
+            IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
+            [[ "${IMAGE##*:}" == "$TAG" ]] || fail "$1 uses the image tagged ${IMAGE##*:}, not $TAG: the release was rolled back."
+            [[ "$ROLLOUT" != FAILED ]] || fail "The rollout of $1 is FAILED."
+            if [[ "$ROLLOUT" != COMPLETED ]]; then NOT_READY="its rollout is $ROLLOUT"; return; fi
+            echo "$1: the rollout is COMPLETED, and the task definition uses the image tagged $TAG."
+            TASKS=$(aws ecs list-tasks --cluster tracker --service-name "$1" --desired-status RUNNING --query "taskArns" --output text)
+            if [[ "$TASKS" != arn:* ]]; then NOT_READY="it has no running task"; return; fi
+            STATES=$(aws ecs describe-tasks --cluster tracker --tasks $TASKS --query "tasks[].[taskDefinitionArn, lastStatus, healthStatus, containers[0].imageDigest]" --output text)
+            while read -r TASK_TASK_DEFINITION STATUS TASK_HEALTH TASK_DIGEST; do
+              echo "$1: a task is $STATUS, its health is $TASK_HEALTH, and its image is $TASK_DIGEST."
+              if [[ "$STATUS" != RUNNING ]]; then
+                NOT_READY="a task is $STATUS"
+              elif [[ "$1" == tracker-import-worker && "$TASK_HEALTH" != HEALTHY ]]; then
+                NOT_READY="the health of a task is $TASK_HEALTH"
+              else
+                [[ "$TASK_TASK_DEFINITION" == "$TASK_DEFINITION" ]] || fail "A running task of $1 uses another task definition."
+                [[ "$TASK_DIGEST" == "$DIGEST" ]] || fail "The image of a running task of $1 is not the one ECR holds for $TAG."
+              fi
+            done <<< "$STATES"
+          }
+          for SERVICE in tracker tracker-import-worker; do
+            read_service "$SERVICE"
+            while [[ -n "$NOT_READY" ]]; do
+              (( SECONDS < 900 )) || fail "$SERVICE is not ready after 15 minutes: $NOT_READY."
+              echo "$SERVICE is not ready yet: $NOT_READY."
+              sleep 15
+              read_service "$SERVICE"
+            done
+          done
           HEALTH=$(curl --silent --output /dev/null --write-out "%{http_code}" --max-time 10 "https://$APP_DOMAIN/health")
           echo "/health answered $HEALTH over HTTPS."
           [[ "$HEALTH" == 200 ]] || fail "/health answered $HEALTH, not 200."
 
       - name: Show what runs after a failed release
-        if: failure() && steps.credentials.outcome == 'success'
+        if: failure() && steps.stacks.outcome == 'success'
         run: |
           echo "::error::The release of $TAG failed."
-          TASK_DEFINITION=$(aws ecs describe-services --cluster tracker --services tracker --query "services[0].deployments[?status=='PRIMARY'] | [0].taskDefinition" --output text)
-          IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
-          echo "The service runs the image tagged ${IMAGE##*:}."
+          for SERVICE in tracker tracker-import-worker; do
+            TASK_DEFINITION=$(aws ecs describe-services --cluster tracker --services "$SERVICE" --query "services[?status=='ACTIVE'] | [0].deployments[?status=='PRIMARY'] | [0].taskDefinition" --output text)
+            if [[ "$TASK_DEFINITION" == None ]]; then
+              echo "There is no active service named $SERVICE."
+            else
+              IMAGE=$(aws ecs describe-task-definition --task-definition "$TASK_DEFINITION" --query "taskDefinition.containerDefinitions[0].image" --output text)
+              echo "The task definition of $SERVICE uses the image tagged ${IMAGE##*:}."
+            fi
+          done
           echo "/health answers $(curl --silent --output /dev/null --write-out "%{http_code}" --max-time 10 "https://$APP_DOMAIN/health")."
-          echo "The service's latest events:"
-          aws ecs describe-services --cluster tracker --services tracker --query "services[0].events[:10].[createdAt, message]" --output text
+          echo "The latest events of both services:"
+          aws ecs describe-services --cluster tracker --services tracker tracker-import-worker --query "services[].events[:10][].[createdAt, message]" --output text

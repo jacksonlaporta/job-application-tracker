@@ -12,7 +12,7 @@ export interface GitHubAccessStackProps extends cdk.StackProps {
 }
 
 const clusterName = "tracker";
-const serviceName = "tracker";
+const serviceNames = ["tracker", "tracker-import-worker"];
 const migrationTaskFamily = "tracker-migrate";
 const migrationStackName = "JobTrackerMigration";
 const logGroupNames = ["/tracker/migrate", "/tracker/app"];
@@ -132,13 +132,13 @@ export class GitHubAccessStack extends cdk.Stack {
     role.addToPolicy(
       new iam.PolicyStatement({
         actions: ["ecs:DescribeServices"],
-        resources: [
+        resources: serviceNames.map((name) =>
           this.formatArn({
             service: "ecs",
             resource: "service",
-            resourceName: `${clusterName}/${serviceName}`,
+            resourceName: `${clusterName}/${name}`,
           }),
-        ],
+        ),
       }),
     );
 

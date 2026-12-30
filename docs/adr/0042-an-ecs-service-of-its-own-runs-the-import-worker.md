@@ -1,6 +1,6 @@
 # ADR 0042: An ECS service of its own runs the import worker, with the app's image
 
-- Status: Accepted
+- Status: Accepted. Since 29 December 2026, the release workflow checks the worker: see the amendment at the end
 - Date: 29 December 2026
 
 ## Context
@@ -148,3 +148,11 @@ Option A for each point.
 - An error that stops the code from loading, such as a broken bundle, still ends the process. The end-to-end tests run the built file for that reason, and the `runner` image was tried by hand, because the `check` job does not build it.
 - `JobTrackerImports` now publishes the queue's address and ARN to `JobTrackerService`, so it must be deployed before the release that reads them.
 - `app/lib` stays in `app/`, which answers the question that ADR 0001 left for later.
+
+## Amendment, 29 December 2026: the release workflow checks the worker
+
+The consequences above leave the check of the worker to a person until the release workflow does it. It does now: a release from GitHub Actions fails unless the worker's rollout is complete and its task is healthy and runs the commit's image (ADR 0028, amendment of 29 December 2026).
+
+A person still checks the worker after a release by hand that creates `JobTrackerService`, with the steps of the README, "Checking the worker". They include the upload of a file, because the health check does not see whether the worker can read S3.
+
+A release also stops at its start when `JobTrackerImports` is not deployed as in the code, so one that would not find the queue's address no longer reaches the app (ADR 0043).
