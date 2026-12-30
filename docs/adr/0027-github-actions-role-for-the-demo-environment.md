@@ -1,6 +1,6 @@
 # ADR 0027: GitHub Actions reaches AWS through OIDC, with a role that only the `demo` environment can use
 
-- Status: Accepted. The subject gained the owner's and the repository's IDs on 11 December 2026: see the amendment at the end
+- Status: Accepted. The subject gained the owner's and the repository's IDs on 11 December 2026, and the role gained the import worker's service on 29 December 2026: see the amendments at the end
 - Date: 11 December 2026
 
 ## Context
@@ -84,3 +84,9 @@ Decision: the IDs as their own properties. The stack takes `gitHubRepository` (`
 - An account or a repository deleted and created again under the same name gets new IDs, so it cannot use the role.
 - The IDs are public: GitHub's API returns them for any public repository, as `owner.id` and `id`. They are not secrets, so they stay in the code, where the trust policy is reviewed.
 - A fork, or this repository after a transfer to another owner, sets its own IDs and deploys the stack again.
+
+## Amendment, 29 December 2026: the role describes the import worker's service
+
+Each release now checks the import worker too (ADR 0028, amendment of 29 December 2026). The role could describe only the `tracker` service, so `ecs:DescribeServices` now covers `tracker-import-worker` as well. Nothing else was missing: the role could already list and describe the tasks of the `tracker` cluster, and read the task definitions.
+
+The comparison of the stacks at the start of a release needs no new permission: the role assumes CDK's lookup role, which reads the templates (ADR 0043).

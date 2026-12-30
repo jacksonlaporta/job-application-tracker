@@ -295,7 +295,7 @@ The app runs as an Amazon ECS service on AWS Fargate, behind an HTTPS load balan
 | `JobTrackerService`      | The load balancer, the ECS service that runs the app, `tracker`, and the one that runs the worker, `tracker-import-worker` |
 | `JobTrackerGitHubAccess` | GitHub's OIDC provider, and the role that GitHub Actions uses to release the app    |
 
-The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033, ADR 0039, ADR 0040 and ADR 0042.
+The reasons behind this setup are in ADR 0011, ADR 0013 to ADR 0024, ADR 0027, ADR 0028, ADR 0032, ADR 0033, ADR 0039, ADR 0040, ADR 0042 and ADR 0043.
 
 ### Setting up the AWS resources
 
@@ -422,12 +422,16 @@ A release waits for an approval before it changes anything (ADR 0036). Once `che
 
 Once approved, the job:
 
-1. builds both images for ARM64, tagged with the full commit hash, and pushes them to Amazon ECR;
-2. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is. Before the next release, follow [After a failed migration](#after-a-failed-migration);
-3. deploys `JobTrackerService` with the new tag, to the app and to the worker. If the app's new version fails its health check, ECS goes back to the previous version, and the job fails. If the worker's does, the job fails too, and CloudFormation takes the whole update back, the app's new version included (ADR 0042). The release that creates the worker's service is the exception: it can end well with a worker that does not run, so it needs the check in [Checking the worker](#checking-the-worker);
-4. checks the release: the app's rollout is complete, its running task uses the image that ECR holds for the commit, and `/health` answers 200 over HTTPS. It does not check the worker.
+1. builds both images for ARM64, tagged with the full commit hash;
+2. compares the stacks that you deploy by hand with the code. If one of them is not deployed as in the code, the job stops before it changes anything in AWS (ADR 0043);
+3. pushes the images to Amazon ECR;
+4. deploys `JobTrackerMigration` with the new tag, runs the migration task, and stops unless it exits with `0`, so a failed migration leaves the running version as it is. Before the next release, follow [After a failed migration](#after-a-failed-migration);
+5. deploys `JobTrackerService` with the new tag, to the app and to the worker. If the app's new version fails its health check, ECS goes back to the previous version, and the job fails. If the worker's does, the job fails too, and CloudFormation takes the whole update back, the app's new version included (ADR 0042);
+6. checks the release. For the app and for the worker, the rollout is complete, and the running task uses the image that ECR holds for the commit. The worker's task is `HEALTHY`, and the app's `/health` answers 200 over HTTPS. The step waits up to 15 minutes for both services, and stops at once when a rollout is `FAILED`. It takes nothing back when it fails: the version that step 5 deployed stays.
 
-The runs are on the repository's Actions page. When a release fails, its last step shows which version of the app runs, what `/health` answers, and the latest events of the app's service. The run does not show the containers' logs, because anyone signed in to GitHub can read it. Read them from your computer. The app and the worker write to the same log group, and the prefix of the log stream tells them apart:
+In the log of step 6, the health of the app's task is always `UNKNOWN`: its container has no health check of its own, because the load balancer checks `/health`.
+
+The runs are on the repository's Actions page. When a release fails after step 2, its last step shows the version that the app and the worker are set to run, what `/health` answers, and the latest events of both services. The run does not show the containers' logs, because anyone signed in to GitHub can read it. Read them from your computer. The app and the worker write to the same log group, and the prefix of the log stream tells them apart:
 
 ```bash
 aws logs tail /tracker/migrate --since 1h
@@ -435,25 +439,38 @@ aws logs tail /tracker/app --log-stream-name-prefix app --since 1h
 aws logs tail /tracker/app --log-stream-name-prefix worker --since 1h
 ```
 
-The job deploys only `JobTrackerMigration` and `JobTrackerService`, and never the stacks they depend on. After a change to another stack, such as the ECR repositories in `JobTrackerImages`, deploy that stack from your computer with `npx cdk deploy <stack>` in `infra/`.
-
-When the merged change touches a stack that `JobTrackerService` reads, deploy that stack before you approve the release. `infra/cdk.json` makes CDK pass values between stacks as weak references: the producing stack publishes outputs whose names start with `PublishOutput`, and the consuming stack reads them with `Fn::GetStackOutput`. A release that deploys the service before those outputs exist fails. `JobTrackerImports` is one of these stacks: the service reads the bucket's name and ARN, and the queue's address and ARN, from it. After a merge that changes it, wait until the release asks for its approval. Then, from the root of the repository, after `export AWS_PROFILE=<profile>`, update `main` and deploy the stack. With an older `main`, the deploy would send the stack without the change, and the release would fail:
+The job deploys only `JobTrackerMigration` and `JobTrackerService`. The other stacks are deployed by hand, from your computer. When a merged change touches one of them, deploy it before you approve the release. Wait until the release asks for its approval. Then, from the root of the repository, after `export AWS_PROFILE=<profile>`, update `main` and deploy the stack. With an older `main`, the deploy would send the stack without the change:
 
 ```bash
 git switch main
 git pull
 cd infra
-npx cdk deploy JobTrackerImports
+npx cdk deploy <stack>
+```
+
+If you approve the release first, it stops at step 2, with nothing changed in AWS, and names the stacks to deploy. Deploy them as above, select Re-run failed jobs in the same run, and approve it again. Step 2 also stops a release in these cases:
+
+- An update of `aws-cdk-lib` changed the template of one of these stacks. Deploy that stack in the same way.
+- The run is of an older commit, and one of these stacks has changed since. Approve the release of the newest commit instead.
+- CDK cannot compare a stack. The log shows CDK's error.
+
+The step compares templates, so it does not see a change made in the AWS console.
+
+`JobTrackerService` reads values from other stacks, such as the bucket's name and the queue's address from `JobTrackerImports`. `infra/cdk.json` makes CDK pass these values as weak references: the producing stack publishes outputs whose names start with `PublishOutput`, and the consuming stack reads them with `Fn::GetStackOutput`, which fails when they do not exist.
+
+After you deploy `JobTrackerImports`, check the bucket's CORS rule before you approve the release:
+
+```bash
 BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
 aws s3api get-bucket-cors --bucket "$BUCKET" --output json
 ```
 
-`CORSRules` holds one rule. Its `AllowedMethods` is `POST` alone, and its `AllowedOrigins` is the app's address alone, such as `https://jobs.example.com`. Then approve the release.
+`CORSRules` holds one rule. Its `AllowedMethods` is `POST` alone, and its `AllowedOrigins` is the app's address alone, such as `https://jobs.example.com`.
 
 [Release by hand](#releasing-by-hand) instead when:
 
 - the load balancer is new, as in the first release, because `/health` answers only once the app's address points to it (step 7 of [Releasing by hand](#releasing-by-hand));
-- `JobTrackerData` was removed. Until a release by hand creates it again, every push to `main` fails at the `deploy` job. The `check` job is not affected.
+- `JobTrackerData` was removed. Until a release by hand creates it again, every release from the workflow stops at step 2. The `check` job is not affected.
 
 ### Releasing by hand
 
@@ -543,7 +560,7 @@ The logs of the app and of the worker are in CloudWatch. `aws logs tail /tracker
 
 ### Checking the worker
 
-This check is required after the release that creates the worker's service: the first release of the worker, and any release by hand that creates `JobTrackerService` after a removal. Such a release can end well with a worker that does not run, because CloudFormation may show a new service as complete before its first task fails its health check (ADR 0042).
+A release from the workflow checks the worker itself, in step 6 of [Releasing a version](#releasing-a-version). This check is required after a release by hand that creates `JobTrackerService`: the first release, and any release after the stack was removed. Such a release can end well with a worker that does not run, because CloudFormation may show a new service as complete before its first task fails its health check (ADR 0042).
 
 In a terminal where `AWS_PROFILE` is set, read the state of the worker's deployment and the health of its task. The second command fails when no task is running at that moment:
 
@@ -608,7 +625,9 @@ aws cloudformation wait stack-delete-complete --stack-name JobTrackerCertificate
 
 When it prints `deleted`, remove the `CNAME` records of the old address from the DNS provider. Follow steps 1 to 3 of [Setting up the AWS resources](#setting-up-the-aws-resources) again, and update `APP_DOMAIN` in the `demo` environment's secrets on GitHub.
 
-The next release must be [by hand](#releasing-by-hand), not from the workflow. Its `cdk deploy JobTrackerService` also deploys the stacks that the service depends on, which `npx cdk list --show-dependencies` lists. Three of them hold the app's address. `JobTrackerCertificate` already holds the new one, from steps 1 to 3. The other two still hold the old one until they are deployed again: `JobTrackerAuth`, whose deploy registers the new address's callback and sign-out URLs with Cognito, and `JobTrackerImports`, whose deploy names it in the bucket's CORS rule, the only origin allowed to read S3's answer to an upload. The workflow deploys only `JobTrackerMigration` and `JobTrackerService`. After a release from it, Cognito would still expect the old address, so sign-in would fail, and the import page could not read S3's answers. After the release by hand, check the CORS rule with `aws s3api get-bucket-cors`, as in [Releasing a version](#releasing-a-version).
+The next release must be [by hand](#releasing-by-hand), because it creates `JobTrackerService`, with a new load balancer. Its `cdk deploy JobTrackerService` also deploys the stacks that the service depends on, which `npx cdk list --show-dependencies` lists. Three of them hold the app's address. `JobTrackerCertificate` already holds the new one, from steps 1 to 3. The other two still hold the old one until they are deployed again: `JobTrackerAuth`, whose deploy registers the new address's callback and sign-out URLs with Cognito, and `JobTrackerImports`, whose deploy names it in the bucket's CORS rule, the only origin allowed to read S3's answer to an upload. Until both are deployed, sign-in and the uploads cannot work at the new address, and a release from the workflow stops before it changes anything and names them (ADR 0043). After the release by hand, check the CORS rule with `aws s3api get-bucket-cors`, as in [Releasing a version](#releasing-a-version).
+
+If a later release from the workflow stops and names these three stacks although they are deployed, the `APP_DOMAIN` secret on GitHub holds another address. Correct the secret, and select Re-run failed jobs.
 
 ### Removing the AWS resources
 

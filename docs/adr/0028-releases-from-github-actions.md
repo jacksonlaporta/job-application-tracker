@@ -1,6 +1,6 @@
 # ADR 0028: Releases run from GitHub Actions, after the checks pass on `main`
 
-- Status: Accepted. Replaces ADR 0022
+- Status: Accepted. Replaces ADR 0022. Since 29 December 2026, the release also checks the import worker: see the amendment at the end
 - Date: 11 December 2026
 
 ## Context
@@ -91,3 +91,28 @@ Options A, D and F.
 - Why a migration or the app failed is read from a computer, with `aws logs tail`, not in the run.
 - A new release of an action within its major version is used without a review.
 - Once the demo is removed, every push to `main` fails at the deploy job until the job is changed. The `check` job is not affected.
+
+## Amendment, 29 December 2026: the release checks the import worker too
+
+`JobTrackerService` now holds two services: the app, `tracker`, and the import worker, `tracker-import-worker` (ADR 0042). The release checked only the first. A worker that does not run leaves the app healthy, so a release could end well without it.
+
+"Check the release" now reads both services, one after the other:
+
+- It fails at once when there is no active service of that name, when its task definition does not use the commit's image, when its rollout is `FAILED`, or when a running task uses another task definition or another image.
+- It waits 15 seconds and reads the service again while its rollout is not `COMPLETED`, while it has no running task, and while a task is not yet `RUNNING`. The worker's task must also be `HEALTHY`.
+- The app's container has no health check, so Amazon ECS reports the health of its task as `UNKNOWN` (Amazon ECS API Reference, `Container`). The check of the app stays `/health`.
+- It waits up to 15 minutes, counted from the start of the step, for both services together. This replaces `aws ecs wait services-stable`, which read only the app and gave up after 10 minutes.
+
+Why 15 minutes: ECS marks a rollout as `FAILED` only after three failed tasks. For a worker that cannot start, that should take 7 to 8 minutes, by the times of its health check, and it took 9 in the report that ADR 0042 cites. The limit is longer than both, so a release with such a worker ends with `FAILED`, which says what happened, and not at the limit.
+
+Three other parts of the `deploy` job changed on the same day:
+
+- Before it pushes the images, it compares the stacks deployed by hand with the code, and stops when one of them differs (ADR 0043).
+- It installs the packages of `infra/` before it gets credentials from the role, not after (ADR 0043).
+- After a failure, the last step shows the image and the latest events of both services. It is skipped when the comparison of the stacks is what stopped the release, because nothing has changed.
+
+Consequences of the amendment:
+
+- A release whose worker does not run now fails, and says why. The step takes nothing back: the version stays deployed, and the app keeps serving. When it is the update of `JobTrackerService` that fails, CloudFormation takes that update back, as before (ADR 0042).
+- A release whose worker is slow to start takes as long as the worker does, up to the limit.
+- A healthy worker has reached the database and the queue. The check does not prove that it can read a file from S3 (ADR 0042).
