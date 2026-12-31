@@ -9,7 +9,7 @@ import { startFakeAws } from "./fake-aws-server";
 
 const BUNDLE = join(__dirname, "..", "build", "import-worker.mjs");
 
-type FakeAws = Awaited<ReturnType<typeof startFakeAws>>;
+export type FakeAws = Awaited<ReturnType<typeof startFakeAws>>;
 
 type LogEntry = { time: string; level: string; event: string };
 

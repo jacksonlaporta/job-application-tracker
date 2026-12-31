@@ -3,24 +3,12 @@ import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import { expect } from "@playwright/test";
-import { Client, type QueryResultRow } from "pg";
+import { query } from "./database";
 import { FAKE_AWS_ENVIRONMENT } from "./fake-aws";
 import { s3Event } from "./fake-aws-server";
 import { test, type WorkerProcess } from "./worker-process";
 
 const BUCKET = FAKE_AWS_ENVIRONMENT.IMPORTS_BUCKET;
-
-async function query<Row extends QueryResultRow>(text: string, values: string[]) {
-  const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });
-
-  await client.connect();
-
-  try {
-    return (await client.query<Row>(text, values)).rows;
-  } finally {
-    await client.end();
-  }
-}
 
 async function createImport() {
   const name = `e2e-${randomUUID()}`;

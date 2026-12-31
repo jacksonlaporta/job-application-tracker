@@ -1,6 +1,6 @@
 # ADR 0040: CSV files go straight to S3 with a presigned POST, which limits their size
 
-- Status: Accepted
+- Status: Accepted. Since 31 December 2026, an import whose file never arrives has a deadline: see the amendment at the end
 - Date: 23 December 2026
 
 ## Context
@@ -83,3 +83,9 @@ Option A for each point.
 - An import in progress may be one whose file never arrived. The screen that shows the imports must allow for that.
 - `JobTrackerImports` now publishes the bucket's name and ARN to `JobTrackerService`, through outputs whose names start with `PublishOutput`. It must be deployed before a release of the service that reads them, and removed after the service.
 - `playwright.config.ts` gives the test server fake AWS credentials, an empty `AWS_PROFILE` and an empty `AWS_SESSION_TOKEN`. When `AWS_PROFILE` has a value, the SDK's default credential chain skips the keys in the environment, so the test server would otherwise sign with the terminal's profile.
+
+## Amendment, 31 December 2026: an import whose file never arrives has a deadline
+
+The upload form is now on `/imports`, above the list of the user's imports (ADR 0044). An import whose file never arrives still stays in progress in the database, as option A says, but the list no longer shows it as in progress for ever. The worker saves a file only within 15 minutes of the import's creation, and 1 minute later the list shows the import as "Not finished" and asks for the file again.
+
+The deadline is longer than the 5 minutes of the signed form, so a file sent at the last moment still has time to be saved.

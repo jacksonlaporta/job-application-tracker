@@ -1,6 +1,6 @@
 # ADR 0038: The database records each import, and refuses a row saved twice
 
-- Status: Accepted
+- Status: Accepted. Since 31 December 2026, an import has 15 minutes to finish: see the amendment at the end
 - Date: 23 December 2026
 
 ## Context
@@ -102,3 +102,9 @@ Option A for each point.
 - An import that is never processed, because its upload failed or its message keeps failing, stays `InProgress` until the upload change decides otherwise.
 - The check constraints are written in SQL in the migration, `20261223015018_add_imports`, because the Prisma schema cannot express them.
 - Deleting a user deletes their imports, as it deletes their sessions and applications.
+
+## Amendment, 31 December 2026: an import has 15 minutes to finish
+
+The consequences above leave open what happens to an import that is never processed. It still stays `InProgress` in the database, but it now has a deadline (ADR 0044): 15 minutes after it was created, the worker no longer saves its file, and 1 minute later the page that lists the imports shows it as "Not finished". That state is worked out when the list is read, so the three states and `import_state_check` do not change.
+
+The unique constraint on the import and the row number holds within one import. The deadline is what keeps two attempts with the same file from both adding their applications.

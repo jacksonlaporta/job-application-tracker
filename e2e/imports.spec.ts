@@ -1,28 +1,20 @@
 import { expect, type Page, type Request, type Route } from "@playwright/test";
-import { Client } from "pg";
+import { query } from "./database";
 import { BUCKET_ADDRESS, FAKE_AWS_ENVIRONMENT } from "./fake-aws";
 import { s3Event } from "./fake-aws-server";
+import { importRows, NEXT_READING, reasonsOf } from "./imports-page";
 import { signInAsNewUser } from "./sign-in";
-import { test } from "./worker-process";
+import { test, type FakeAws } from "./worker-process";
 
 const CSV = "title,company\nData analyst,Brackenfield Rail\n";
+const RECEIVED = "Received applications.csv. The list below shows its import.";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 
-async function importsOf(userId: number) {
-  const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });
-
-  await client.connect();
-
-  try {
-    const result = await client.query<{ file_key: string; state: string }>(
-      "SELECT file_key, state FROM imports WHERE user_id = $1 ORDER BY id",
-      [userId],
-    );
-
-    return result.rows;
-  } finally {
-    await client.end();
-  }
+function importsOf(userId: number) {
+  return query<{ file_key: string; state: string }>(
+    "SELECT file_key, state FROM imports WHERE user_id = $1 ORDER BY id",
+    [userId],
+  );
 }
 
 async function standInForS3(page: Page, answer: (route: Route) => Promise<void>) {
@@ -76,6 +68,18 @@ async function chooseFile(page: Page, name: string, buffer: Buffer) {
     .setInputFiles({ name, mimeType: "text/csv", buffer });
 }
 
+async function processUpload(aws: FakeAws, upload: Request) {
+  const bucket = FAKE_AWS_ENVIRONMENT.IMPORTS_BUCKET;
+  const form = await formOf(upload);
+  const key = String(form.get("key"));
+
+  aws.files.set(`${bucket}/${key}`, await new Response(form.get("file")).bytes());
+  aws.queue({ message: s3Event({ bucket, key }) });
+  await aws.idle();
+
+  return key;
+}
+
 test("a signed-in user uploads a CSV file straight to S3, under the key of their new import", async ({
   context,
   page,
@@ -83,14 +87,12 @@ test("a signed-in user uploads a CSV file straight to S3, under the key of their
   const userId = await signInAsNewUser(context);
   const uploads = await standInForS3(page, answerWith(204));
 
-  await page.goto("/imports/new");
+  await page.goto("/imports");
   await expect(page.getByRole("heading", { name: "Import applications" })).toBeVisible();
   await chooseFile(page, "applications.csv", Buffer.from(CSV));
   await page.getByRole("button", { name: "Upload file" }).click();
 
-  await expect(
-    page.getByText("Received applications.csv. The import is in progress."),
-  ).toBeVisible();
+  await expect(page.getByText(RECEIVED)).toBeVisible();
 
   const imports = await importsOf(userId);
   expect(imports).toEqual([
@@ -110,18 +112,17 @@ test("a signed-in user uploads a CSV file straight to S3, under the key of their
   ]);
 });
 
-test("the worker saves an uploaded file, and its applications appear in the list in the order of the file", async ({
+test("the worker saves an uploaded file: with no reload, its import goes from in progress to finished, and its applications then appear in the order of the file", async ({
   context,
   page,
   aws,
   startWorker,
 }) => {
-  const bucket = FAKE_AWS_ENVIRONMENT.IMPORTS_BUCKET;
   const userId = await signInAsNewUser(context);
   const uploads = await standInForS3(page, answerWith(204));
   await startWorker();
 
-  await page.goto("/imports/new");
+  await page.goto("/imports");
   await chooseFile(
     page,
     "applications.csv",
@@ -130,19 +131,16 @@ test("the worker saves an uploaded file, and its applications appear in the list
     ),
   );
   await page.getByRole("button", { name: "Upload file" }).click();
-  await expect(
-    page.getByText("Received applications.csv. The import is in progress."),
-  ).toBeVisible();
+  await expect(page.getByText(RECEIVED)).toBeVisible();
+  await expect(importRows(page)).toContainText("In progress");
 
-  const form = await formOf(uploads[0]);
-  const key = String(form.get("key"));
-  aws.files.set(`${bucket}/${key}`, await new Response(form.get("file")).bytes());
-  aws.queue({ message: s3Event({ bucket, key }) });
-  await aws.idle();
+  const key = await processUpload(aws, uploads[0]);
 
   expect(await importsOf(userId)).toEqual([{ file_key: key, state: "Finished" }]);
   expect(aws.requests).toContain("credentials");
   expect(aws.requests).toContain("delete delivery 1");
+  await expect(importRows(page)).toContainText("3 applications", NEXT_READING);
+  await expect(page.getByText(RECEIVED)).toBeVisible();
 
   await page.goto("/");
   await expect(page.getByRole("main").getByRole("listitem")).toContainText([
@@ -150,6 +148,74 @@ test("the worker saves an uploaded file, and its applications appear in the list
     "Backend engineer",
     "Designer",
   ]);
+});
+
+test("the worker refuses a file with an invalid row: with no reload, the list links to the reasons", async ({
+  context,
+  page,
+  aws,
+  startWorker,
+}) => {
+  await signInAsNewUser(context);
+  const uploads = await standInForS3(page, answerWith(204));
+  await startWorker();
+
+  await page.goto("/imports");
+  await chooseFile(
+    page,
+    "applications.csv",
+    Buffer.from("title,company\nData analyst,Brackenfield Rail\n,Tollbridge Freight\n"),
+  );
+  await page.getByRole("button", { name: "Upload file" }).click();
+  await expect(page.getByText(RECEIVED)).toBeVisible();
+  await processUpload(aws, uploads[0]);
+  await page.getByRole("link", { name: /^See the reasons/ }).click(NEXT_READING);
+
+  await expect(reasonsOf(page)).toHaveText("Reasons Row 3 title: Enter the job title", {
+    useInnerText: true,
+  });
+});
+
+test("an import appears in the list as soon as it is created, while its file is being sent", async ({
+  context,
+  page,
+}) => {
+  await signInAsNewUser(context);
+  const sending = Promise.withResolvers<void>();
+  await standInForS3(page, async (route) => {
+    await sending.promise;
+    await answerWith(204)(route);
+  });
+
+  await page.goto("/imports");
+  await expect(page.getByText("No imports yet.")).toBeVisible();
+  await chooseFile(page, "applications.csv", Buffer.from(CSV));
+  await page.getByRole("button", { name: "Upload file" }).click();
+
+  await expect(importRows(page)).toContainText("In progress");
+  await expect(page.getByRole("button", { name: "Uploading…" })).toBeVisible();
+
+  sending.resolve();
+
+  await expect(page.getByText(RECEIVED)).toBeVisible();
+});
+
+test("when the reading that follows the creation of an import fails, the next one shows the import", async ({
+  context,
+  page,
+}) => {
+  await signInAsNewUser(context);
+  await standInForS3(page, answerWith(204));
+  await page.route("/api/imports", (route) => route.abort("failed"), { times: 1 });
+
+  await page.goto("/imports");
+  await chooseFile(page, "applications.csv", Buffer.from(CSV));
+  const failed = page.waitForEvent("requestfailed");
+  await page.getByRole("button", { name: "Upload file" }).click();
+  await failed;
+
+  await expect(page.getByText("No imports yet.")).toBeVisible();
+  await expect(importRows(page)).toContainText("In progress", NEXT_READING);
 });
 
 for (const [description, answer] of [
@@ -163,7 +229,7 @@ for (const [description, answer] of [
     const userId = await signInAsNewUser(context);
     const uploads = await standInForS3(page, answer);
 
-    await page.goto("/imports/new");
+    await page.goto("/imports");
     await chooseFile(page, "applications.csv", Buffer.from(CSV));
     await page.getByRole("button", { name: "Upload file" }).click();
 
@@ -185,7 +251,7 @@ test("with no file chosen, the page asks for one and sends nothing", async ({
   const posts = watchPosts(page);
   await standInForS3(page, answerWith(204));
 
-  await page.goto("/imports/new");
+  await page.goto("/imports");
   await page.getByRole("button", { name: "Upload file" }).click();
 
   await expect(page.getByText("Choose a CSV file.")).toBeVisible();
@@ -201,7 +267,7 @@ test("a file of 1,048,577 bytes is refused on the page, and nothing is sent", as
   const posts = watchPosts(page);
   const uploads = await standInForS3(page, answerWith(204));
 
-  await page.goto("/imports/new");
+  await page.goto("/imports");
   await chooseFile(page, "too-large.csv", Buffer.alloc(1_048_577, "a"));
   await page.getByRole("button", { name: "Upload file" }).click();
 

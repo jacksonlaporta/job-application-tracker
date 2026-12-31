@@ -291,9 +291,9 @@ Once every test passed, the function was broken in these ways, one at a time. Ea
 | No default stage | gives an empty stage cell the stage Saved, and the other 21 tests of a file accepted with no stage |
 | The forms' reasons for the stage and the date | the four stage refusals, the four date refusals, and every invalid row in order |
 
-## Unit tests: application id
+## Unit tests: record id
 
-In `app/lib/application-id.test.ts`. `parseApplicationId`, in `app/lib/application-id.ts`, checks the id of an edit and of a delete, which arrives as text from a hidden field, and the id in the address of the edit page.
+In `app/lib/record-id.test.ts`. `parseRecordId`, in `app/lib/record-id.ts`, checks the id of an edit and of a delete, which arrives as text from a hidden field, and the id in the address of the edit page and of the page of a refused import.
 
 Why the id is validated although the database generates it: autoincrement decides the id of a new row. The id of an edit or a delete arrives in a request, as text, and a request can be written by hand with any value.
 
@@ -404,6 +404,41 @@ All 18 were seen failing first, against a version that gave no files for any bod
 | A fixed bucket name returned | the first test |
 | Text that is not JSON taken for the test message | text that is not JSON, and an empty text |
 
+## Unit tests: the date and time of an import
+
+In `app/lib/import-time.test.ts`. `formatImportTime`, in `app/lib/import-time.ts`, writes the date and time in London that names an import (ADR 0044).
+
+- writes a winter time as `GMT`, with `it.each`, for 31 December 2026 at 14:05 and 1 January 2027 at 00:05
+- writes a summer time as `BST`, one hour ahead of UTC, with `it.each`, for 14:05 UTC, which is 15:05, and 23:30 UTC, which is 00:30 of the next day
+- tells apart the two times that a clock in London shows twice when summer time ends
+
+All five were seen failing first, against a version that wrote the time in UTC, with no time zone.
+
+## Unit tests: an import in the list
+
+In `app/lib/listed-import.test.ts`. `toListedImport`, in `app/lib/listed-import.ts`, turns a stored import into what the list shows: its name, its state and its count (ADR 0044).
+
+- shows an import in progress as in progress just before 16 minutes, and as not finished at exactly 16
+- shows a finished and a refused import as they are when they are %i ms old, with `it.each`, for 0, 16 minutes and a year
+- gives a finished import with a row count of %i the count %s, with `it.each`, for `1 application`, `3 applications` and `1,000 applications`
+- names an import by the date and time of its upload in London, and keeps its id
+
+All eight were seen failing first, against a version that showed every import as in progress, named it by its date in UTC and gave no count. The first also failed with the deadline set to 14 minutes, and to 16.
+
+## Unit tests: the changes to announce
+
+In `app/lib/import-changes.test.ts`. `describeChanges`, in `app/lib/import-changes.ts`, compares the list with the one read before, and writes what the visually hidden paragraph announces (ADR 0044).
+
+- names an import in progress that has changed to %s, with the whole text, with `it.each`, for the three other states
+- names an import shown as not finished that ends after all
+- names every import that has changed, in the order of the list
+- leaves out an import that keeps its state
+- says nothing when no import has changed
+- says nothing of a new import that is in progress
+- names a new import that had already ended when it was first read
+
+All nine were seen failing first, against a version that announced the whole list each time.
+
 ## Integration tests
 
 Checkpoint 1 left them out: the unit tests covered the rules, and the manual checks covered the path. They came back in Checkpoint 2, because a user reading and updating only their own applications is a rule that needs server code and a database to be proved.
@@ -490,6 +525,25 @@ Starting an import, with `startImport` (ADR 0040). Each test gives it an S3 clie
 
 The five were seen failing first, against a version that recorded the import before it signed, with the key `<user id>/file`, and used a bucket name of its own when `IMPORTS_BUCKET` was missing. The first failed on the key, the second on the unique file key, the third on the import left in progress, and the last two because the version signed a form instead of refusing.
 
+Reading the imports, with `listImports` and `findRefusedImport` (ADR 0044):
+
+- the list gives the user's 20 most recent imports, newest first, and none of another user
+- the list shows an import in progress as not finished once it is 16 minutes old, and does not store it
+- the list gives no import to a user who has none, while another user has one
+- a user can read %s, for their own refused import, with `test.each`, for the problems of its file and its invalid rows
+- an import that is %s reads like a missing one, with `test.each`, for in progress and finished
+- another user's refused import reads like a missing one
+
+All eight were seen failing against a version that listed every user's imports, oldest first and with no limit, and that found any import, whatever its owner and its state, with `null` in the place of an empty list of reasons. Then the queries were broken in these ways, one at a time, and every test passed again once the code was restored:
+
+| The fault | The tests that failed |
+|---|---|
+| The owner left out of both queries | the 20 most recent imports, the user who has none, and another user's refused import |
+| The list sorted by the import's id | the 20 most recent imports |
+| The import's age ignored | the import that is 16 minutes old, which was shown as in progress |
+| A late import refused in the database when the list is read | the same test, on the stored state |
+| The state left out of the second query | the import in progress and the finished one |
+
 In `app/lib/process-import.integration.test.ts`, `processImport` (ADR 0041). Each test creates an import and gives the function its key and the bytes of a file, so none needs S3 or SQS.
 
 A valid file:
@@ -518,7 +572,15 @@ A save that fails in the middle:
 
 - when the database refuses %s, nothing is saved and the import stays in progress, and the next run saves every row once, with `test.each`, for a row, and the state `Finished`. A temporary check constraint, `forced_failure_check`, makes the database refuse it, and is removed after each of these tests, even one that fails
 
-Of the 22, 19 were seen failing first, against a version that saved nothing and always answered `Finished`. The other three, the several invalid rows, the nine problems and the emoji, came with the limits on the reasons (ADR 0037, amendment of 31 December 2026), and compare the whole text of each reason. The nine problems and the emoji failed first, because `readCsvRows` still put the missing columns last and quoted the name whole. The several invalid rows passed at once, because `processImport` already saved every one of them. Then `processImport`, or the reasons that `readCsvRows` gives it, were broken in these ways, one at a time, and every test passed again once the code was restored:
+The deadline of 15 minutes (ADR 0044). These tests set the age of an import by moving its `created_at` back:
+
+- a valid file is saved while its import is 14 minutes 50 seconds old
+- at 15 minutes 10 seconds, a valid file refuses its import, with the reason for the deadline, and no application is saved
+- the time that the reading of the file takes counts towards the deadline. The import is 14 minutes 50 seconds old at the start, and the clock moves 20 seconds on while the file is read, so the valid file is refused
+- at 15 minutes 10 seconds, %s refuses its import with its own reasons, with `test.each`, for a file with a problem, a file with an invalid row and a missing file
+- a %s import that is 15 minutes 10 seconds old does not change when it is processed again with %s, with `describe.each` and `test.each`, for a finished and a refused import, each with a valid file, a refused file and no file
+
+Of the first 22, 19 were seen failing first, against a version that saved nothing and always answered `Finished`. The other three, the several invalid rows, the nine problems and the emoji, came with the limits on the reasons (ADR 0037, amendment of 31 December 2026), and compare the whole text of each reason. The nine problems and the emoji failed first, because `readCsvRows` still put the missing columns last and quoted the name whole. The several invalid rows passed at once, because `processImport` already saved every one of them. Then `processImport`, or the reasons that `readCsvRows` gives it, were broken in these ways, one at a time, and every test passed again once the code was restored:
 
 | The fault | The tests that failed |
 |---|---|
@@ -540,6 +602,19 @@ Of the 22, 19 were seen failing first, against a version that saved nothing and 
 | The state saved first, and the rows after it | only the refused row: the import was finished, with no application |
 | The rows saved first, and the state after them | the refused state: the three applications stayed, with the import in progress; and the two runs at the same time |
 | Every database error answered as already processed | both saves that fail in the middle |
+
+The 12 tests of the deadline were written before it. Two failed against the code of that moment, the late valid file and the reading of the file, because both files were saved. The other ten passed, because they check what the deadline must not change. They were seen failing in the same way, one fault at a time:
+
+| The fault | The tests that failed |
+|---|---|
+| The time taken before the file is read | only the reading of the file: it was saved |
+| The deadline applied to every file | the three late files with reasons of their own |
+| No update that looks at the state | the six late imports that had already ended |
+| The late refusal matching the key and not the state | the finished and the refused imports processed again with a valid file, late or not, the two runs at the same time, and two tests of the worker: `import_state_check` refused the update |
+| Every valid file that matches no import in time taken for a late one | the same imports processed again with a valid file, the two runs at the same time, and the key that no import has, with a valid file |
+| A late file not refused | the late valid file and the reading of the file: both were answered as already processed |
+| A deadline of 14 minutes | the file at 14 minutes 50 seconds, which was refused, and the two late refusals, whose reason said 14 |
+| A deadline of 16 minutes | the late valid file and the reading of the file: both were saved |
 
 In `app/lib/import-worker.integration.test.ts`, `runImportWorker`, the loop of the background worker (ADR 0042). Each test starts the loop with the test database, a folder of its own for the sign of life, and clients that send their requests to a local server, `e2e/fake-aws-server.ts`, which answers in the place of SQS and S3:
 
@@ -612,6 +687,7 @@ Checked on the test database with Prisma ORM 7.10.1.
 | A check constraint violation | Prisma's error quotes PostgreSQL's message, which names the constraint |
 | `prisma.import.update()` that also creates applications, with `createMany` inside it | One transaction: an `UPDATE` that matches the file key and the state, one `INSERT` with every row, and a `COMMIT`. A list of rows in `create` sends the same SQL |
 | The same update, when nothing matches | A `ROLLBACK` and the error `P2025`, both when no import has the key and when its import is no longer in progress |
+| The same update, with a time for `createdAt` in its `where` | The time joins the key and the state in the condition of the same `UPDATE`, so PostgreSQL checks the import's age as it takes the row |
 | The same update, with 1,000 rows | Every application has the same `created_at`, so the time alone gives the list no order for them |
 | A NUL in a text column, a NUL in a JSONB column, and a day in the year 0000 | PostgreSQL refuses each one, with the codes `22021`, `22P05` and `22008` |
 | Half of an emoji, one of the two units it takes in a JavaScript string, in a JSONB column | PostgreSQL refuses it, with the code `22P02` |
@@ -660,7 +736,9 @@ The first two were written after the features, as a safety net for the main flow
 
 The upload, in `e2e/imports.spec.ts` (ADR 0040):
 
-- a signed-in user uploads a CSV file straight to S3, under the key of their new import. The request goes to the bucket's address, the file is the last field of the form, its key is the key of the user's only import in the test database, and that import is in progress
+- a signed-in user uploads a CSV file straight to S3, under the key of their new import. The request goes to the bucket's address, the file is the last field of the form, its key is the key of the user's only import in the test database, and that import is in progress. The page then says "Received applications.csv. The list below shows its import."
+- an import appears in the list as soon as it is created, while its file is being sent. The test holds S3's answer until the list shows the import
+- when the reading that follows the creation of an import fails, the next one shows the import
 - when S3 %s, the page says that the file could not be sent, for an answer of 403, and for no answer, as after a CORS error. The import stays in progress
 - with no file chosen, the page asks for one and sends nothing: no POST at all, and no import
 - a file of 1,048,577 bytes is refused on the page, and nothing is sent: no request to S3, no POST at all, and no import
@@ -675,13 +753,14 @@ How they were seen failing:
 | The check's message shown, but the action still called | no file chosen and a file of 1,048,577 bytes, on the POST that should not exist. The check of the database after it did not run |
 | The file put before the signed fields | the upload, on the last field of the form |
 
-The upload test passed against the first version, which sent the file the same way. It failed when the file came first.
+The upload test passed against the first version, which sent the file the same way. It failed when the file came first. The two tests of the list came with ADR 0044, and the table for `e2e/import-status.spec.ts`, below, shows how they were seen failing.
 
 The background worker (ADR 0042). `e2e/worker-process.ts` copies the built file, `build/import-worker.mjs`, to an empty folder, and starts it there as a process of its own, with the test database. The local server of the integration tests answers in the place of SQS and S3. The worker gets only the variables written in that file, so none comes from the terminal. They hold no AWS keys: the local server gives the worker fake credentials over HTTP, through `AWS_CONTAINER_CREDENTIALS_FULL_URI`, as ECS does for a task. The two files that could hold AWS profiles are set to `/dev/null`. When a test fails, Playwright attaches the worker's output to it.
 
 In `e2e/imports.spec.ts`:
 
-- the worker saves an uploaded file, and its applications appear in the list in the order of the file. The test takes the key and the bytes that the page sent to S3, and gives them to the local server, with the message that S3 would send
+- the worker saves an uploaded file: with no reload, its import goes from in progress to finished, with its count, and its applications then appear in the tracker in the order of the file. The test takes the key and the bytes that the page sent to S3, and gives them to the local server, with the message that S3 would send. The form still shows its message at the end
+- the worker refuses a file with an invalid row: with no reload, the list links to the reasons
 
 In `e2e/import-worker.spec.ts`:
 
@@ -693,7 +772,7 @@ In `e2e/import-worker.spec.ts`:
 
 The first three `SIGTERM` tests give the worker 2 seconds. A limit of 5 would hide a fault: a worker whose pause of 5 seconds does not end with the signal exits just before it.
 
-How they were seen failing, one fault at a time:
+How they were seen failing, one fault at a time. The refused file came later, with ADR 0044, and is in the table for `e2e/import-status.spec.ts`, below:
 
 | The fault | The tests that failed |
 |---|---|
@@ -712,11 +791,69 @@ How they were seen failing, one fault at a time:
 | Credentials read only from the variables | the uploaded file, on the request for credentials |
 | The import left in progress | the uploaded file, on the import's state |
 
+The state of each import, in `e2e/import-status.spec.ts` (ADR 0044). Each test writes its imports in the test database with SQL, so it chooses their state, their reasons and their age, and can end one while the page is open.
+
+Signed out:
+
+- %s leads to the landing page, for `/imports`, `/imports/1` and `/imports/new`
+- the address that the page reads the list from, `/api/imports`, answers 401, with no list
+
+The list and the reasons:
+
+- with no imports, the list says so
+- the list shows each import by its date and time in London, with its state and what comes next to it. The test compares the whole text of the list, which has the four states and both `3 applications` and `1 application`, and follows the link to the reasons
+- the page of a refused import shows its date and time, and every problem of its file
+- the page of a refused import shows every invalid row with its number, and each reason with its column, or alone when it has none
+- %s gives "Import not found", with the status 200, for an import in progress, a finished import, an id that no import has, an id that is not a number, and the old address of the upload page
+- another user's refused import gives "Import not found", with the status 200, in the same browser and at the same address where its owner has just read the reasons
+- the link back to the imports shows the list as it is now, and nothing is announced
+- the browser's Back returns to the list as it was last read, and nothing is announced
+
+While the page is open:
+
+- nothing is announced when the page opens, and then a change is, with the import's name and new state
+- two imports that change in the same reading are both announced
+- a change with the same text as the one before is announced again
+- an import that reaches 16 minutes while the page is open shows as not finished, and the readings stop. The import is 15 minutes 50 seconds old at the start. Once it shows as not finished, the test moves the browser's clock on by 1 minute, and the page sends no request
+- with no network the page stays as it is, and the list is up to date again once the network is back
+- a reading that the server answers with an error leaves the list as it is, and the next one updates it
+- a reading with no answer after 5 seconds is given up, and the next one updates the list
+
+These tests, but for two, were written before the pages, with the new and the changed tests of the upload. All of them failed except `/imports/new` signed out, because the old page also led to the landing page. The other two, the browser's Back and the reading with no answer, came after the pages. Then the app was broken in these ways, and every test passed again once the code was restored:
+
+| The fault | The tests that failed |
+|---|---|
+| `/imports` left open to a signed-out visitor | signed out, `/imports` |
+| `/imports/[id]` left open to a signed-out visitor | signed out, `/imports/1` and `/imports/new` |
+| An empty list in the place of the answer 401 | the answer 401 |
+| No text for an empty list | no imports |
+| The link to the reasons without the import's date and time | the list |
+| Only the first problem of the file shown | every problem |
+| A reason with no column shown with an empty one | every invalid row |
+| Any import found by the page of the reasons, whatever its owner and its state | an import in progress, a finished one, and another user's |
+| The id not checked | an id that is not a number, and the old address |
+| The list of an earlier visit kept | the link back: the import was still in progress |
+| The list kept in the part of the screen that starts afresh when it is hidden | the browser's Back: the import was in progress again |
+| The hidden paragraph kept out of that part | the browser's Back: the old announcement was still there |
+| Every import announced as the page opens | nothing announced when the page opens, and the link back |
+| Only the first change announced | the two imports |
+| The new announcement written in the same element | the change with the same text |
+| No reading every 5 seconds | the three tests that wait for an announcement, the 16 minutes, the network, and the server's error; in the upload tests, both files that the worker processes, and the reading that fails after the creation |
+| Readings that never stop | the 16 minutes: 12 requests in the minute after |
+| `router.refresh()` in the place of the reading | the network: the browser's error page replaced the page |
+| The body of an error taken for a list | the server's error |
+| No limit to the time of a reading | the reading with no answer |
+| No reading when an import is created | in the upload tests, the import that appears as soon as it is created, and the reading that fails after the creation |
+| The import read only once its file has been sent | the first of those two |
+| The reading after the creation not tried again | the second of those two |
+| The form's old message | in the upload tests, the upload and both files that the worker processes |
+
 How they are written:
 
 - Elements are found by role and name, as a person or a screen reader finds them. `getByRole` also ignores hidden elements, which matters here: Next.js keeps the last screens in the page, hidden, so the same field can exist twice.
 - `await expect(...)` tries again until the condition is met or the time runs out, so no test waits for a fixed time. In one test of the worker, the local server holds S3's answer for half a second, so that `SIGTERM` comes before the file does.
-- The landing page test runs signed out, and the tests in `e2e/import-worker.spec.ts` open no page. The others each sign in as a new user, so the tests do not depend on each other and can run at the same time. `signInAsNewUser` returns the new user's id, so a test can read that user's imports in the test database.
+- The page reads the list of imports every 5 seconds, so a test that waits for the next reading allows it 10: `NEXT_READING`, in `e2e/imports-page.ts`. The same file finds the list, the reasons and the hidden paragraph in the page. That paragraph has no name, so it is found by its class and its `aria-live` attribute.
+- The landing page test and the four signed-out tests of the imports run signed out, and the tests in `e2e/import-worker.spec.ts` open no page. The others each sign in as a new user, so the tests do not depend on each other and can run at the same time. `signInAsNewUser` returns the new user's id, so a test can write that user's imports in the test database and read them, with `query` in `e2e/database.ts`.
 - The upload button stays disabled until the page is interactive, and Playwright clicks a button only once it is enabled, so no test submits the form before the page can check the file.
 
 ## Manual checks
@@ -763,13 +900,34 @@ How to reach the cases that the interface does not offer:
 
 ### Uploading a CSV file
 
-The end-to-end tests answer in S3's place, so S3's own CORS rule and size limit are checked here, by hand, on the deployed app (ADR 0040). So are the worker's permissions to read the queue and the file (ADR 0042). No link leads to the page yet: open `/imports/new` by its address.
+The end-to-end tests answer in S3's place, so S3's own CORS rule and size limit are checked here, by hand, on the deployed app (ADR 0040). So are the worker's permissions to read the queue and the file (ADR 0042). No link leads to the page yet: open `/imports` by its address.
 
 Locally:
 
-- With `IMPORTS_BUCKET` empty, `/imports/new` says "Importing from a CSV file is not available here.", with no file field.
-- Signed out, `/imports/new` leads to the landing page.
+- With `IMPORTS_BUCKET` empty, `/imports` says "Importing from a CSV file is not available here.", with no file field. The list is still below it, and says "No imports yet." for an account with none.
 - The tracker shows no link to the page.
+
+The list and the reasons, locally. No file can be uploaded there, so the imports are written by hand: in pgAdmin, run this statement with the id of your row in `users`. It adds five imports: one in progress, one finished, two refused, and one that did not finish. The first also shows as "Not finished" after 16 minutes, so run the statement again when the checks take longer.
+
+```sql
+INSERT INTO imports (user_id, file_key, state, row_count, file_problems, invalid_rows, created_at, updated_at)
+SELECT <your id>, gen_random_uuid(), state, row_count, file_problems, invalid_rows, now() AT TIME ZONE 'UTC' - age, now()
+FROM (VALUES
+  ('InProgress'::import_states, NULL::int, NULL::jsonb, NULL::jsonb, interval '0 minutes'),
+  ('Finished', 3, NULL, NULL, interval '5 minutes'),
+  ('Refused', NULL, '["The file has no rows. Write the column names in row 1, and one application in each row below it."]', NULL, interval '10 minutes'),
+  ('Refused', NULL, NULL, '[{"row": 3, "reasons": [{"column": "title", "reason": "Enter the job title"}]}, {"row": 5, "reasons": [{"column": null, "reason": "The row has 2 cells, and the header has 6"}]}]', interval '15 minutes'),
+  ('InProgress', NULL, NULL, NULL, interval '20 minutes')
+) AS example (state, row_count, file_problems, invalid_rows, age);
+```
+
+- At 360 px wide in the device toolbar and in a wide window, in both themes, the list and both pages of reasons are readable, and nothing scrolls sideways.
+- With a screen reader on, such as VoiceOver, open `/imports`: no import is announced. Then end the import in progress with the statement below. At the next reading, within about 5 seconds, the screen reader says once that the import is finished, with its date and time and "3 applications", and the list shows it as "Finished" with no reload.
+
+```sql
+UPDATE imports SET state = 'Finished', row_count = 3
+WHERE state = 'InProgress' AND created_at > now() AT TIME ZONE 'UTC' - interval '15 minutes';
+```
 
 On AWS, between the deploy of `JobTrackerImports` and the approval of the release: `aws s3api get-bucket-cors` shows one rule, `POST` from the app's address alone, as in [Releasing a version](../README.md#releasing-a-version). The command prints the app's address, so it runs only in your own terminal.
 
@@ -789,7 +947,7 @@ BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --que
 
    - Copy the two commands of step 3 into a new document in a text editor, and do not save it: the values of step 2 go into it. The signed fields go with `--form-string`, which sends a value as it is. Only the file goes with `-F`, where a value that starts with `@` or `<` names a file.
 
-2. Upload a small valid CSV file, with at least two rows. The page says "Received" with the file's name, and "The import is in progress." The console shows no CORS error. In the Network panel, the POST to the bucket's address answers `204`. Its Payload shows the form's fields, `key` among them.
+2. Upload a small valid CSV file, with at least two rows. The page says "Received" with the file's name, and "The list below shows its import." The list shows a new import, "In progress", named by the date and time of the upload. The console shows no CORS error. In the Network panel, the POST to the bucket's address answers `204`. Its Payload shows the form's fields, `key` among them.
 3. At once, within 5 minutes of choosing "Upload file", send the file of step 1 with the same signed form: S3 refuses it, and keeps the small file. Fill in each value from the request of step 2: its URL, and each field of its Payload. The signed fields hold `X-Amz-Security-Token`, a temporary token of the app's task role. They stay on your computer, in that unsaved document and in the terminal, and go nowhere else. Close the document without saving when the check ends. First note the small file's size and time, then send:
 
    ```bash
@@ -807,12 +965,13 @@ BUCKET=$(aws cloudformation describe-stacks --stack-name JobTrackerImports --que
    ```
 
    S3 answers with an error, not `204 No Content`. Read the `Code` and the `Message` in the XML body of the answer: they must speak of the file's size. If they speak of the signature, of the policy's expiry or of a field, the check proves nothing: the form was refused for another reason. Start again from step 2, with a new upload. When the answer speaks of the size, run the `head-object` command again: it prints the same size and the same time as before. Delete `too-large.csv`.
-4. The small file is in the bucket, under the key of step 2, which starts with a number, the user's id, and a slash. The worker has imported it: refresh the tracker, and the file's applications are at the top of the list, in the order of the file. This usually takes seconds, and sometimes a minute or more. The worker's log has one line for that key, `import.processed`, with the outcome `Finished`: the refused file sent no message. A second file accepted under the same key would add a line with the outcome `AlreadyProcessed`.
+4. The small file is in the bucket, under the key of step 2, which starts with a number, the user's id, and a slash. The worker has imported it: with no reload, the list on `/imports` has gone from "In progress" to "Finished", with the file's number of applications. This usually takes seconds, and sometimes a minute or more. In the tracker, the file's applications are at the top of the list, in the order of the file. The worker's log has one line for that key, `import.processed`, with the outcome `Finished`: the refused file sent no message. A second file accepted under the same key would add a line with the outcome `AlreadyProcessed`.
 
    ```bash
    aws s3api list-objects-v2 --bucket "$BUCKET" --query "Contents[].[Key, Size, LastModified]" --output text
    aws logs tail /tracker/app --log-stream-name-prefix worker --since 15m
    ```
 
-5. Through the page, a file of exactly 1,048,576 bytes is received. Make it with `head -c 1048576 /dev/zero > exactly-1-mib.csv` and upload it. The page says "Received exactly-1-mib.csv. The import is in progress.", and `list-objects-v2` shows a new key with the size `1048576`. The file holds only NUL characters, so the worker refuses it: its log has the line `import.processed` for the new key, with the outcome `Refused`, and the list shows nothing new.
-6. An action without a session: open the page in two tabs, sign out in one, then upload a file in the other. The page says "Your session has ended. Please sign in again.", and `list-objects-v2` shows no new key.
+5. Through the page, a file of exactly 1,048,576 bytes is received. Make it with `head -c 1048576 /dev/zero > exactly-1-mib.csv` and upload it. The page says "Received exactly-1-mib.csv. The list below shows its import.", and `list-objects-v2` shows a new key with the size `1048576`. The file holds only NUL characters, so the worker refuses it: its log has the line `import.processed` for the new key, with the outcome `Refused`, and the list shows the import as "Refused". "See the reasons" leads to one reason, "The file has a character that cannot be saved (code 0)" and how to save the file. The tracker shows nothing new.
+6. Upload a small file with an invalid row, such as one whose row 3 has a company and no title. The list goes from "In progress" to "Refused" with no reload, and "See the reasons" leads to "Row 3" and "title: Enter the job title". The tracker shows nothing new.
+7. An action without a session: open the page in two tabs, sign out in one, then upload a file in the other. The page says "Your session has ended. Please sign in again.", and `list-objects-v2` shows no new key.

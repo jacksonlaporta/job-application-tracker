@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { Prisma } from "../generated/prisma/client";
 import { readCsvRows } from "./csv-rows";
-import { startImport, type StartedImport } from "./imports";
+import { findRefusedImport, listImports, startImport, type StartedImport } from "./imports";
 import prisma from "./prisma";
 
 type ImportDetails = Omit<Prisma.ImportUncheckedCreateInput, "userId" | "fileKey">;
@@ -72,6 +72,10 @@ function importsOf(userId: number) {
     orderBy: { id: "asc" },
     select: { fileKey: true, state: true },
   });
+}
+
+function secondsAgo(seconds: number) {
+  return new Date(Date.now() - seconds * 1000);
 }
 
 function refusalOf(file: string) {
@@ -298,6 +302,79 @@ test.each([
     ).toEqual({ fileProblems: null, invalidRows: null, ...refusal });
   },
 );
+
+describe("listImports", () => {
+  test("gives the user's 20 most recent imports, newest first, and none of another user", async () => {
+    const user = await createUser("sub-owner");
+    const otherUser = await createUser("sub-other-user");
+    const ids: number[] = [];
+
+    for (let minutes = 1; minutes <= 21; minutes += 1) {
+      const { id } = await createImport(user.id, { createdAt: secondsAgo(minutes * 60) });
+      ids.push(id);
+    }
+
+    await createImport(otherUser.id);
+
+    expect((await listImports(user.id)).map(({ id }) => id)).toEqual(ids.slice(0, 20));
+  });
+
+  test("shows an import in progress as not finished once it is 16 minutes old, and does not store it", async () => {
+    const user = await createUser("sub-owner");
+    await createImport(user.id, { createdAt: secondsAgo(16 * 60 + 10) });
+    await createImport(user.id, { createdAt: secondsAgo(16 * 60 - 10) });
+
+    expect(await listImports(user.id)).toMatchObject([
+      { state: "In progress" },
+      { state: "Not finished" },
+    ]);
+    expect(await importsOf(user.id)).toMatchObject([
+      { state: "InProgress" },
+      { state: "InProgress" },
+    ]);
+  });
+
+  test("gives no import to a user who has none, while another user has one", async () => {
+    const user = await createUser("sub-owner");
+    const otherUser = await createUser("sub-other-user");
+    await createImport(otherUser.id);
+
+    expect(await listImports(user.id)).toEqual([]);
+  });
+});
+
+describe("findRefusedImport", () => {
+  const createdAt = new Date("2026-12-31T14:05:00Z");
+
+  test.each<[string, ImportDetails, object]>([
+    ["the problems of its file", { fileProblems: FILE_PROBLEMS }, { invalidRows: [] }],
+    ["its invalid rows", { invalidRows: INVALID_ROWS }, { fileProblems: [] }],
+  ])("gives the user %s, for their own refused import", async (_description, reasons, empty) => {
+    const user = await createUser("sub-owner");
+    const { id } = await createImport(user.id, { state: "Refused", createdAt, ...reasons });
+
+    expect(await findRefusedImport(id, user.id)).toEqual({ createdAt, ...reasons, ...empty });
+  });
+
+  test.each<[string, ImportDetails]>([
+    ["in progress", {}],
+    ["finished", { state: "Finished", rowCount: 1 }],
+  ])("an import that is %s reads like a missing one", async (_description, details) => {
+    const user = await createUser("sub-owner");
+    const { id } = await createImport(user.id, details);
+
+    expect(await findRefusedImport(id, user.id)).toBeNull();
+  });
+
+  test("another user's refused import reads like a missing one", async () => {
+    const owner = await createUser("sub-owner");
+    const otherUser = await createUser("sub-other-user");
+    const { id } = await createImport(owner.id, { state: "Refused", fileProblems: FILE_PROBLEMS });
+
+    expect(await findRefusedImport(id, otherUser.id)).toBeNull();
+    expect(await findRefusedImport(id + 1, otherUser.id)).toBeNull();
+  });
+});
 
 describe("startImport", () => {
   const originalBucket = process.env.IMPORTS_BUCKET;
