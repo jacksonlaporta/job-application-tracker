@@ -3,8 +3,8 @@ import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { editApplication } from "@/app/lib/actions";
 import { toDayInputValue } from "@/app/lib/application-day";
-import { parseApplicationId } from "@/app/lib/application-id";
 import { findApplication } from "@/app/lib/applications";
+import { parseRecordId } from "@/app/lib/record-id";
 import { readSession } from "@/app/lib/session";
 import ApplicationForm from "@/app/ui/application-form";
 import SignedInLayout from "@/app/ui/signed-in-layout";
@@ -23,7 +23,7 @@ async function EditApplicationContent({ params }: Pick<EditApplicationPageProps,
     redirect("/");
   }
 
-  const id = parseApplicationId((await params).id);
+  const id = parseRecordId((await params).id);
   const application = id === null ? null : await findApplication(id, session.id);
 
   if (!application) {

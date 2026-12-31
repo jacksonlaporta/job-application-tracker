@@ -12,9 +12,12 @@ import {
   saveApplication,
   setApplicationDetails,
 } from "./applications";
-import { INVALID_ID_MESSAGE, parseApplicationId } from "./application-id";
 import { logger } from "./logger";
+import { parseRecordId } from "./record-id";
 import { readSession } from "./session";
+
+const INVALID_ID_MESSAGE =
+  "This application could not be identified. Reload the page and try again";
 
 export type ApplicationFormValues = {
   title: string;
@@ -103,7 +106,7 @@ export async function editApplication(
   const { raw, values: details } = readApplicationFields(formData);
   const stage = formData.get("stage");
   const values: ApplicationFormValues = { ...details, stage: textOf(stage) };
-  const id = parseApplicationId(formData.get("id"));
+  const id = parseRecordId(formData.get("id"));
 
   if (id === null) {
     return { errors: {}, message: INVALID_ID_MESSAGE, values };
@@ -153,7 +156,7 @@ export async function deleteApplication(
 ): Promise<DeleteFormState> {
   let found: boolean;
 
-  const id = parseApplicationId(formData.get("id"));
+  const id = parseRecordId(formData.get("id"));
 
   if (id === null) {
     return { message: INVALID_ID_MESSAGE };
