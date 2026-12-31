@@ -161,12 +161,14 @@ Each test builds its file from text, so every case is written out in full. The t
 A file is checked in three steps, and each step stops the next:
 
 1. The text: not UTF-8, a NUL character, semicolons between the columns, or a malformed double quote, in that order. One reason, because the rest of the file cannot be read reliably.
-2. The shape: every problem of the header, no rows, and more than 1,000 rows, reported together.
+2. The shape: every problem of the header, no rows, and more than 1,000 rows, reported together, in at most nine reasons.
 3. The rows: every invalid row, each with one reason for each wrong column.
 
 Names only. All but two were seen failing first, against a version of the function that accepted every file and returned no rows. The two written after their code, text after a closing double quote and each problem of the header named once, failed when that part of the code was removed.
 
-The rules for the NUL character and for the year 0000 came later (ADR 0037, amendment). Their tests were seen failing first, against the function without them. A NUL in a cell and both days of the year 0000 were accepted. The other files with a NUL were refused for the wrong reasons: an unknown column whose name held the NUL, a double quote inside a cell, or semicolons. The file made only of NUL characters got four reasons.
+The rules for the NUL character and for the year 0000 came later (ADR 0037, amendment of 28 December 2026). Their tests were seen failing first, against the function without them. A NUL in a cell and both days of the year 0000 were accepted. The other files with a NUL were refused for the wrong reasons: an unknown column whose name held the NUL, a double quote inside a cell, or semicolons. The file made only of NUL characters got four reasons.
+
+The limits on the reasons about the header and on the rows kept came later still (ADR 0037, amendment of 31 December 2026). They changed the reasons that one earlier test expects, "reports every problem of the header at once", and added 20 tests. Of these 21, 18 were seen failing first, against the version without the limits, which gave each unknown column a reason of its own, quoted every name whole, put the missing columns last and kept every row. The other three, the two names of 50 characters and the double quote below empty lines, check what the change has to keep. They passed against that version, and failed against broken versions of the new one (see "How they were seen failing").
 
 The header:
 
@@ -179,6 +181,16 @@ The header:
 - refuses a column named twice, and names it
 - names each problem of the header once, however often its column appears
 - reports every problem of the header at once
+- puts the unknown columns %p in one reason, in the order of the header, with `it.each`, for two and three columns
+- names the first 20 of %i unknown columns, and counts any others, with `it.each`, for 20, 21 and 30
+- names an unknown column that appears twice once, and counts it once, in a header %s, with `it.each`, for a header with two different unknown names and one with 20
+- quotes a column name of %s whole, with `it.each`, for 50 characters and 50 emoji
+- cuts a column name of %s after the 50th, and adds "…", with `it.each`, for 51 characters and 51 emoji
+- gives the missing columns right after the unknown ones
+- gives nine reasons, in order, for a file with every kind of problem in its header and no rows
+- gives four reasons for a file of 1 MB made only of different column names. The file has 209,715 names of four characters, so its first reason ends with "and 209,695 more"
+- quotes only the first 50 characters of a column name of 1 MB
+- refuses a file whose first line is empty, because the header is always row 1
 - refuses a file separated by semicolons, and asks for commas
 - asks for commas when a file separated by semicolons has a cell in quotes. Read whole, such a file breaks at the quote first, so the header is read on its own before the rest
 
@@ -200,6 +212,7 @@ Row numbers:
 - numbers the header row 1 and the first row below it 2, as a spreadsheet does
 - counts a notes cell with a line break as one row
 - skips the blank row %p, and counts it in the numbering, with `it.each`, for an empty line, `,`, `,,,` and spaces
+- counts the empty lines above an unclosed double quote. Lines 2 and 4 are empty, and the quote opens on line 5
 - accepts 1,000 rows below the header
 - refuses 1,001 rows below the header, and gives the limit
 - leaves blank rows out of the limit
@@ -222,17 +235,23 @@ The rules of each row:
 - lists every invalid row in order, with each wrong column and its reason
 - does not check the rows of a file that has a problem
 
+The rows kept:
+
+- a process with 50 MB of memory reads a file of 1 MB with %s, with `it.each`, for only line breaks, the header and then only line breaks, and 524,285 rows. Each file has exactly 1,048,576 bytes. esbuild puts the function in one file, and Node runs it in a process of its own, started with `--max-old-space-size=50`, which limits the memory of its JavaScript objects. The third file has only `title` in its header, so it also lacks `company`
+
 ### Facts behind these tests
 
-Checked by running them in Node with `csv-parse` 7.0.3, and in the package's own type definitions. `readCsvRows` keeps every line as a record, so the row of record `n` is row `n + 1`, the header being record 0.
+Checked by running them in Node with `csv-parse` 7.0.3, and in the package's own type definitions. `readCsvRows` reads the text twice. The first time it reads only the header, and skips no line, so the header is always row 1. The second time it reads the whole text and skips the empty lines, and an `on_record` function keeps the first 1,000 rows that are not blank and counts the others. In that second read, a row's number is `records + empty_lines`: the records read so far, the row's own included, plus the empty lines skipped so far.
 
 | The input | What happens |
 |---|---|
 | A file whose first line ends in CRLF and a later one in LF, with the default options | `csv-parse` takes CRLF from the first line as the only line ending, and reads the LF as part of a cell: `Acme\nQA` |
 | The same file, with `record_delimiter: ["\r\n", "\n"]` | Each line is a row |
 | An empty line, with `skip_empty_lines` off, its default | A record of one empty cell |
-| A row of commas only, `,,,` | A record of empty cells. `skip_empty_lines` would not skip it |
-| An unclosed double quote | The error `CSV_QUOTE_NOT_CLOSED`. Its message names the last line of the file. Its `records` is the number of records read before the one where the quote opens |
+| An empty line, with `skip_empty_lines: true` | No record. The line adds one to `empty_lines`, a count that `on_record` receives and that the errors carry |
+| A row of commas only, `,,,` | A record of empty cells. `skip_empty_lines` does not skip it |
+| An `on_record` function that returns `null` | `csv-parse` keeps nothing for that record, and still counts it in `records` |
+| An unclosed double quote | The error `CSV_QUOTE_NOT_CLOSED`. Its message names the last line of the file. Its `records` is the number of records read before the one where the quote opens, and its `empty_lines` the number of empty lines skipped before it |
 | A double quote inside a cell that is not in quotes | The error `INVALID_OPENING_QUOTE`. Its message names a line of the text, which is not the spreadsheet's row after a cell with a line break |
 | Text after a closing double quote, as in `"Dev"x` | The error `CSV_INVALID_CLOSING_QUOTE` |
 | The option `to: 1` | Reads the header and stops, even when a later row has a malformed double quote |
@@ -249,17 +268,23 @@ Once every test passed, the function was broken in these ways, one at a time. Ea
 | The fault | The tests that failed |
 |---|---|
 | The line endings left to `csv-parse` | accepts rows that end in CRLF and LF in the same file |
-| The row of a quote error taken from the line in `csv-parse`'s error | the unclosed double quote, which named row 6, the last line, instead of row 3; and the double quote inside a cell, which named row 4 instead of row 3 |
-| Empty lines skipped by `csv-parse` | skips the blank row "", which numbered the next row 3; and the same numbers each time |
+| The row of a quote error taken from the line in `csv-parse`'s error | the unclosed double quote, which named row 6, the last line, instead of row 3; the one below empty lines, which named row 6 instead of row 5; and the double quote inside a cell, which named row 4 instead of row 3 |
+| The empty lines left out of the row of a quote error | the unclosed double quote below empty lines: it named row 3 instead of row 5 |
+| The empty lines left out of a row's number | skips the blank row "", which numbered the next row 3; and the same numbers each time |
+| A header read that skips empty lines too | refuses a file whose first line is empty: the file was accepted, with the names of its columns as the first application |
+| The reader that keeps every row | the three files of 1 MB read with 50 MB of memory |
 | The semicolons checked only after the whole file is read | asks for commas when a file separated by semicolons has a cell in quotes: it gave the reason for a double quote on row 2 |
-| Blank rows counted as rows | a file whose rows are all blank; and blank rows left out of the limit |
+| Rows of commas or spaces counted as rows | a file whose rows are all blank; the blank rows `,`, `,,,` and "  ,  "; and blank rows left out of the limit |
 | A decoder that does not refuse invalid UTF-8 | refuses a file that is not UTF-8: the company was read as `Caf�`; and the UTF-16 file with a byte order mark, which got the reason for a NUL |
 | The NUL looked for before the check for UTF-8 | the UTF-16 file with a byte order mark: it got the reason for a NUL |
 | The NUL looked for only after the whole text is read | the two UTF-16 files with no byte order mark: they got the reasons for a double quote and for semicolons |
 | The NUL looked for only in the header | a NUL in a cell: the file was accepted |
 | Every year that begins with `000` refused | turns the date 0001-01-01 into that day |
 | A decoder that keeps the byte order mark | accepts a file that begins with a byte order mark: the first column was read as an unknown name |
-| Only the first problem of the header reported | both cases of "compares the names exactly", and every problem of the header at once |
+| Only the first problem of the header reported | both cases of "compares the names exactly"; each problem of the header named once; every problem of the header at once; the missing columns right after the unknown ones; the nine reasons; the two headers of 1 MB; and the file whose first line is empty |
+| An unknown column named each time it appears | each problem of the header named once; and both headers with an unknown name twice |
+| A name cut after its 49th character | both names of 50, both of 51, and the column name of 1 MB |
+| A name cut with `slice(0, 50)`, which counts the units of a JavaScript string | the names of 50 and of 51 emoji: each was cut after its 25th emoji |
 | The rows checked until the first invalid one | lists every invalid row in order |
 | A blank row that does not allow spaces | a file whose rows are all blank; and the blank row "  ,  " |
 | No default stage | gives an empty stage cell the stage Saved, and the other 21 tests of a file accepted with no stage |
@@ -475,6 +500,9 @@ A valid file:
 A refused file:
 
 - a file with %s refuses the import, with exactly what readCsvRows gives, and saves no application, with `test.each`, for a problem, and one invalid row among valid ones
+- a file with several invalid rows refuses the import, and every invalid row is saved with all its reasons, in order
+- a file with nine problems refuses the import, and the nine reasons are saved, in order
+- a column name with an emoji as its 50th character refuses the import, and the saved reason quotes the first 50 characters, the emoji whole
 - a missing file refuses the import, and asks for the file again
 - a file with %s refuses the import, with the NUL reason as its only file problem, with `test.each`, for a NUL in a cell, and UTF-16 text with no byte order mark
 
@@ -489,7 +517,7 @@ A save that fails in the middle:
 
 - when the database refuses %s, nothing is saved and the import stays in progress, and the next run saves every row once, with `test.each`, for a row, and the state `Finished`. A temporary check constraint, `forced_failure_check`, makes the database refuse it, and is removed after each of these tests, even one that fails
 
-All 19 were seen failing first, against a version that saved nothing and always answered `Finished`. Then the function was broken in these ways, one at a time, and every test passed again once the code was restored:
+Of the 22, 19 were seen failing first, against a version that saved nothing and always answered `Finished`. The other three, the several invalid rows, the nine problems and the emoji, came with the limits on the reasons (ADR 0037, amendment of 31 December 2026), and compare the whole text of each reason. The nine problems and the emoji failed first, because `readCsvRows` still put the missing columns last and quoted the name whole. The several invalid rows passed at once, because `processImport` already saved every one of them. Then `processImport`, or the reasons that `readCsvRows` gives it, were broken in these ways, one at a time, and every test passed again once the code was restored:
 
 | The fault | The tests that failed |
 |---|---|
@@ -497,7 +525,10 @@ All 19 were seen failing first, against a version that saved nothing and always 
 | The row count taken from the last row's number | the valid file: 3 instead of 2 |
 | The owner taken from the file key | the import's owner: the composite foreign key refused the rows. With that key removed from the test database, the import's owner got no application |
 | The day built with `Date.UTC`, which reads the year 1 as 1901 | the first and the last day |
-| The reasons shortened before they are saved | the five refusals, and the three cases of a refused import processed again, which compare the reasons too |
+| The reasons shortened before they are saved | the eight refusals, and the three cases of a refused import processed again, which compare the reasons too |
+| Only the first problem of the file and the first invalid row saved | the nine problems, and the several invalid rows. No other test has more than one |
+| Only the first reason of each invalid row saved | the one invalid row among valid ones, the several invalid rows, and the three cases of a refused import processed again |
+| A column's name cut with `slice(0, 50)` | the emoji: PostgreSQL refused the reason, with "invalid input syntax for type json", and the function failed |
 | A missing file read as an empty one | the missing file: it got the reason for a file with no rows |
 | No check for the NUL in `readCsvRows` | both files with a NUL: PostgreSQL refused the row of the first and the reason of the second, and the function failed |
 | The update matching the key and not the state | the finished and the refused imports processed again, and the two runs at the same time |
@@ -582,6 +613,7 @@ Checked on the test database with Prisma ORM 7.10.1.
 | The same update, when nothing matches | A `ROLLBACK` and the error `P2025`, both when no import has the key and when its import is no longer in progress |
 | The same update, with 1,000 rows | Every application has the same `created_at`, so the time alone gives the list no order for them |
 | A NUL in a text column, a NUL in a JSONB column, and a day in the year 0000 | PostgreSQL refuses each one, with the codes `22021`, `22P05` and `22008` |
+| Half of an emoji, one of the two units it takes in a JavaScript string, in a JSONB column | PostgreSQL refuses it, with the code `22P02` |
 
 ### Facts behind the worker's tests
 

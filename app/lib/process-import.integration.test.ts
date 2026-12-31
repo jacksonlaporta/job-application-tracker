@@ -8,6 +8,9 @@ import { processImport } from "./process-import";
 const NUL_CHARACTER =
   'The file has a character that cannot be saved (code 0), which usually means that it was not saved as UTF-8. Save it as UTF-8, such as "CSV UTF-8 (Comma delimited)" in Excel.';
 
+const ALLOWED_COLUMNS =
+  "The only columns are title, company, url, stage, applied_on and notes, written exactly like that.";
+
 const VALID_FILE = csv(
   "title,company",
   "Software Engineer,Comp1",
@@ -208,6 +211,103 @@ test.each([
     expect(await prisma.application.count()).toBe(0);
   },
 );
+
+test("a file with several invalid rows refuses the import, and every invalid row is saved with all its reasons, in order", async () => {
+  const user = await createUser("sub-owner");
+  const { id, fileKey } = await createImport(user.id);
+  const file = csv(
+    "title,company,url,stage,applied_on,notes",
+    "Software Engineer,Comp1,,,,",
+    ",Comp2,ftp://example.com/jobs/1,,,",
+    "Data Analyst,Comp3,,,,",
+    "Designer,,,applied,19/12/2026,",
+    "Tester,Comp5",
+  );
+
+  expect(await processImport(fileKey, file)).toBe("Refused");
+
+  expect(await findImport(id)).toEqual({
+    state: "Refused",
+    rowCount: null,
+    fileProblems: null,
+    invalidRows: [
+      {
+        row: 3,
+        reasons: [
+          { column: "title", reason: "Enter the job title" },
+          {
+            column: "url",
+            reason:
+              "Enter a URL that starts with http:// or https://, such as https://example.com/jobs/123",
+          },
+        ],
+      },
+      {
+        row: 5,
+        reasons: [
+          { column: "company", reason: "Enter the company's name" },
+          {
+            column: "stage",
+            reason:
+              "Use Saved, Applied, Interview or Closed, written exactly like that, or leave the cell empty for Saved",
+          },
+          {
+            column: "applied_on",
+            reason: "Write the date as YYYY-MM-DD, such as 2026-12-19, for a day that exists",
+          },
+        ],
+      },
+      {
+        row: 6,
+        reasons: [{ column: null, reason: "The row has 2 cells, and the header has 6" }],
+      },
+    ],
+  });
+  expect(await prisma.application.count()).toBe(0);
+});
+
+test("a file with nine problems refuses the import, and the nine reasons are saved, in order", async () => {
+  const user = await createUser("sub-owner");
+  const { id, fileKey } = await createImport(user.id);
+  const file = csv("salary,,url,url,stage,stage,applied_on,applied_on,notes,notes");
+
+  expect(await processImport(fileKey, file)).toBe("Refused");
+
+  expect(await findImport(id)).toEqual({
+    state: "Refused",
+    rowCount: null,
+    fileProblems: [
+      `The header has a column named "salary". ${ALLOWED_COLUMNS}`,
+      'The header has no "title" column, which every file needs.',
+      'The header has no "company" column, which every file needs.',
+      `The header has a column with no name. ${ALLOWED_COLUMNS}`,
+      'The header has more than one "url" column.',
+      'The header has more than one "stage" column.',
+      'The header has more than one "applied_on" column.',
+      'The header has more than one "notes" column.',
+      "The file has no rows. Write the column names in row 1, and one application in each row below it.",
+    ],
+    invalidRows: null,
+  });
+  expect(await prisma.application.count()).toBe(0);
+});
+
+test("a column name with an emoji as its 50th character refuses the import, and the saved reason quotes the first 50 characters, the emoji whole", async () => {
+  const user = await createUser("sub-owner");
+  const { id, fileKey } = await createImport(user.id);
+  const start = `${"a".repeat(49)}😀`;
+  const file = csv(`title,company,${start} and more`, "Software Engineer,Comp1,x");
+
+  expect(await processImport(fileKey, file)).toBe("Refused");
+
+  expect(await findImport(id)).toEqual({
+    state: "Refused",
+    rowCount: null,
+    fileProblems: [`The header has a column named "${start}…". ${ALLOWED_COLUMNS}`],
+    invalidRows: null,
+  });
+  expect(await prisma.application.count()).toBe(0);
+});
 
 test("a missing file refuses the import, and asks for the file again", async () => {
   const user = await createUser("sub-owner");

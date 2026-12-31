@@ -1,6 +1,6 @@
 # ADR 0037: The rows of a CSV file follow the forms' rules, and one invalid row refuses the file
 
-- Status: Accepted. The NUL character and the year 0000 were refused on 28 December 2026: see the amendment at the end
+- Status: Accepted. The NUL character and the year 0000 were refused on 28 December 2026, and the reasons about the header and the rows kept were limited on 31 December 2026: see the amendments at the end
 - Date: 22 December 2026
 
 ## Context
@@ -111,3 +111,30 @@ Consequences of the amendment:
 - Any day that the app accepts, from 1 January 0001 to 31 December 9999, can be saved.
 - `processImport` now calls `readCsvRows` (ADR 0041), so the reasons it gives are saved on the import.
 - The forms do not check for a NUL. The database refuses it, and nothing is saved, as before.
+
+## Amendment, 31 December 2026: the reasons about the header, and the rows kept
+
+Nothing limited the reasons about the header. Each column that the app does not know gave a reason of its own, which quoted the column's whole name. A file of 1 MB made only of different column names gave about 219,000 reasons, 31 MB of JSON, all saved on the import. A file of one line of 1 MB with no comma gave one reason that quoted all of it. `readCsvRows` also kept rows that the app does not use: the blank ones, and those over the limit of 1,000.
+
+Options for the unknown columns:
+
+- A. One reason for all of them, which names the first 20 and counts the others. For: the list of reasons stays short, and still says what to correct.
+- B. One reason for each of the first 20. Against: the same sentence would repeat up to 20 times.
+- C. The whole list cut after 20 reasons. Against: the missing columns came last, so a header with many unknown columns would no longer say that `title` and `company` are missing.
+- D. One reason with only the number of columns, for a header with more than six. Against: a person with one column too many would not see which one it is.
+
+Decision: option A.
+
+- The reason names the unknown columns in the order of the header, each different name once. A header with up to 20 of them shows them all, so a person corrects the file in one go, as with the invalid rows.
+- A name is cut after its 50th character, and "…" follows it. That is enough to recognise the column, and 20 names of 50 characters give a reason of about 1,200. The cut counts code points, not the units of a JavaScript string. Most emoji take two units, so a cut by units can keep half of one, and PostgreSQL refuses that half in JSONB. The save would then fail each time, and the import would never end.
+- The reasons about the header and the number of rows come in this order: the unknown columns, a missing `title`, a missing `company`, a column with no name, each repeated column, and no rows or too many. So there are at most nine. The missing columns come right after the unknown ones, because the two often go together: a header with `Title` has an unknown column and lacks `title`.
+- The invalid rows get no limit of their own. A file has at most 1,000 rows, and their reasons quote no text of the file: 1,000 rows with five wrong cells each give 485 KB. A person still sees every invalid row at once.
+- An import refused before this change keeps its reasons as they were saved.
+- `readCsvRows` keeps the first 1,000 rows that are not blank, and only counts the others. `csv-parse` skips the empty lines, and the `on_record` function that `readCsvRows` gives it decides whether to keep each row. A row's number is the records read plus the empty lines skipped, two counts that `csv-parse` gives, so the numbers stay the same.
+- The header is still read on its own, without skipping an empty line, so it is always row 1. Otherwise a file whose first line is empty, which is refused, would be accepted.
+
+Consequences of the amendment:
+
+- The reasons about the header and the number of rows take a few KB at most.
+- A person whose header has more than 20 unknown columns sees the names of the others only after correcting the first 20 and sending the file again.
+- The files that the app accepts, and the numbers of their rows, are the same as before.
