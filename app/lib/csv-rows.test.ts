@@ -243,7 +243,7 @@ describe("readCsvRows", () => {
     });
 
     it("gives nine reasons, in order, for a file with every kind of problem in its header and no rows", () => {
-      const header = "salary,,url,url,stage,stage,applied_on,applied_on,notes,notes";
+      const header = "salary,,notes,notes,url,url,stage,stage,applied_on,applied_on";
 
       expect(readCsvRows(csv(`${header}\n`))).toEqual({
         ok: false,
@@ -252,10 +252,10 @@ describe("readCsvRows", () => {
           NO_TITLE,
           NO_COMPANY,
           `The header has a column with no name. ${ALLOWED_COLUMNS}`,
+          'The header has more than one "notes" column.',
           'The header has more than one "url" column.',
           'The header has more than one "stage" column.',
           'The header has more than one "applied_on" column.',
-          'The header has more than one "notes" column.',
           NO_ROWS,
         ],
       });

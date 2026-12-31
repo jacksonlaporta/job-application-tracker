@@ -269,7 +269,7 @@ test("a file with several invalid rows refuses the import, and every invalid row
 test("a file with nine problems refuses the import, and the nine reasons are saved, in order", async () => {
   const user = await createUser("sub-owner");
   const { id, fileKey } = await createImport(user.id);
-  const file = csv("salary,,url,url,stage,stage,applied_on,applied_on,notes,notes");
+  const file = csv("salary,,notes,notes,url,url,stage,stage,applied_on,applied_on");
 
   expect(await processImport(fileKey, file)).toBe("Refused");
 
@@ -281,10 +281,10 @@ test("a file with nine problems refuses the import, and the nine reasons are sav
       'The header has no "title" column, which every file needs.',
       'The header has no "company" column, which every file needs.',
       `The header has a column with no name. ${ALLOWED_COLUMNS}`,
+      'The header has more than one "notes" column.',
       'The header has more than one "url" column.',
       'The header has more than one "stage" column.',
       'The header has more than one "applied_on" column.',
-      'The header has more than one "notes" column.',
       "The file has no rows. Write the column names in row 1, and one application in each row below it.",
     ],
     invalidRows: null,
