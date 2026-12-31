@@ -121,7 +121,7 @@ The application date:
 - rejects %p, with `it.each`, for two days that do not exist, a day written as `19/12/2026`, a day with a time, and a word
 - rejects %p, a day in the year 0000, with the message for a wrong date, with `it.each`, for `0000-01-01` and `0000-12-31`
 
-The function accepted both days of the year 0000 before the rule for that year (ADR 0037, amendment). It accepted `0001-01-01` from the start, and that test failed when the rule refused every year that begins with `000`.
+The function accepted both days of the year 0000 before the rule for that year (ADR 0037, amendment of 28 December 2026). It accepted `0001-01-01` from the start, and that test failed when the rule refused every year that begins with `000`.
 
 The notes:
 
@@ -187,7 +187,7 @@ The header:
 - quotes a column name of %s whole, with `it.each`, for 50 characters and 50 emoji
 - cuts a column name of %s after the 50th, and adds "…", with `it.each`, for 51 characters and 51 emoji
 - gives the missing columns right after the unknown ones
-- gives nine reasons, in order, for a file with every kind of problem in its header and no rows
+- gives nine reasons, in order, for a file with every kind of problem in its header and no rows. The repeated columns are not in the app's own order, so the test also shows that their reasons follow the header
 - gives four reasons for a file of 1 MB made only of different column names. The file has 209,715 names of four characters, so its first reason ends with "and 209,695 more"
 - quotes only the first 50 characters of a column name of 1 MB
 - refuses a file whose first line is empty, because the header is always row 1
@@ -282,6 +282,7 @@ Once every test passed, the function was broken in these ways, one at a time. Ea
 | Every year that begins with `000` refused | turns the date 0001-01-01 into that day |
 | A decoder that keeps the byte order mark | accepts a file that begins with a byte order mark: the first column was read as an unknown name |
 | Only the first problem of the header reported | both cases of "compares the names exactly"; each problem of the header named once; every problem of the header at once; the missing columns right after the unknown ones; the nine reasons; the two headers of 1 MB; and the file whose first line is empty |
+| The repeated columns given in the app's own order | the nine reasons |
 | An unknown column named each time it appears | each problem of the header named once; and both headers with an unknown name twice |
 | A name cut after its 49th character | both names of 50, both of 51, and the column name of 1 MB |
 | A name cut with `slice(0, 50)`, which counts the units of a JavaScript string | the names of 50 and of 51 emoji: each was cut after its 25th emoji |
