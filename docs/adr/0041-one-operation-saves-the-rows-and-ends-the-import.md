@@ -1,6 +1,6 @@
 # ADR 0041: One Prisma operation saves the rows of a file and ends its import
 
-- Status: Accepted
+- Status: Accepted. Since 31 December 2026, a valid file is saved only within 15 minutes: see the amendment at the end
 - Date: 28 December 2026
 
 ## Context
@@ -76,3 +76,10 @@ Option A for each point.
 - Nothing cancels a save that hangs, so the worker's health check must notice it.
 - Nothing calls the function yet. The next change adds the worker, which reads the queue and S3.
 - The database schema does not change.
+
+## Amendment, 31 December 2026: a valid file is saved only within 15 minutes
+
+The update that saves a valid file now also requires the import to be less than 15 minutes old (ADR 0044). The time is taken after the file has been read, and the age is in the condition of the update, with the key and the state. The update of a refused file does not look at the age.
+
+- When the update of a valid file matches nothing, the function tries a second one, which refuses the import with the reason for the deadline. It matches the key and the state `InProgress`, so an import that has already ended still does not change. Only when that one matches nothing too does the function look for the import by its key, as above.
+- When the save fails, the next delivery still starts again from the file. Once the deadline has passed, that delivery refuses even a valid file, so a message sent back from the dead-letter queue later than that saves nothing.

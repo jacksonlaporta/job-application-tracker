@@ -33,6 +33,20 @@ const FILE_WITH_AN_INVALID_ROW = csv(
   "Designer,Comp3,Saved",
 );
 
+const MISSING_FILE_REFUSAL = {
+  fileProblems: ["The file is no longer available. Upload it again."],
+};
+
+const LATE_REFUSAL = {
+  fileProblems: [
+    "The import did not finish within 15 minutes, so no application was saved. Upload the file again.",
+  ],
+};
+
+const JUST_IN_TIME_MS = (14 * 60 + 50) * 1000;
+
+const LATE_MS = (15 * 60 + 10) * 1000;
+
 beforeEach(async () => {
   await prisma.user.deleteMany();
 });
@@ -54,6 +68,13 @@ function createUser(identifier: string) {
 function createImport(userId: number, keyUserId = userId) {
   return prisma.import.create({
     data: { userId, fileKey: `${keyUserId}/${randomUUID()}` },
+  });
+}
+
+function setAge(id: number, ageMs: number) {
+  return prisma.import.update({
+    where: { id },
+    data: { createdAt: new Date(Date.now() - ageMs) },
   });
 }
 
@@ -428,6 +449,102 @@ test("two runs of the same file at the same time save each row once, and neither
   expect((await runs).sort()).toEqual(["AlreadyProcessed", "Finished"]);
   expect(await savedRows(id)).toEqual(VALID_FILE_ROWS);
   expect(await findImport(id)).toMatchObject({ state: "Finished", rowCount: 3 });
+});
+
+describe("the deadline of 15 minutes", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a valid file is saved while its import is 14 minutes 50 seconds old", async () => {
+    const user = await createUser("sub-owner");
+    const { id, fileKey } = await createImport(user.id);
+    await setAge(id, JUST_IN_TIME_MS);
+
+    expect(await processImport(fileKey, VALID_FILE)).toBe("Finished");
+
+    expect(await savedRows(id)).toEqual(VALID_FILE_ROWS);
+    expect(await findImport(id)).toMatchObject({ state: "Finished", rowCount: 3 });
+  });
+
+  test("at 15 minutes 10 seconds, a valid file refuses its import, with the reason for the deadline, and no application is saved", async () => {
+    const user = await createUser("sub-owner");
+    const { id, fileKey } = await createImport(user.id);
+    await setAge(id, LATE_MS);
+
+    expect(await processImport(fileKey, VALID_FILE)).toBe("Refused");
+
+    expect(await findImport(id)).toEqual({
+      state: "Refused",
+      rowCount: null,
+      invalidRows: null,
+      ...LATE_REFUSAL,
+    });
+    expect(await prisma.application.count()).toBe(0);
+  });
+
+  test("the time that the reading of the file takes counts towards the deadline", async () => {
+    const user = await createUser("sub-owner");
+    const { id, fileKey } = await createImport(user.id);
+    await setAge(id, JUST_IN_TIME_MS);
+    const decode = TextDecoder.prototype.decode;
+    jest
+      .spyOn(TextDecoder.prototype, "decode")
+      .mockImplementationOnce(function (this: TextDecoder, ...parts) {
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+        return decode.apply(this, parts);
+      });
+
+    expect(await processImport(fileKey, VALID_FILE)).toBe("Refused");
+
+    expect(await findImport(id)).toMatchObject(LATE_REFUSAL);
+    expect(await prisma.application.count()).toBe(0);
+  });
+
+  test.each<[string, Uint8Array | null, object]>([
+    ["a file with a problem", FILE_WITH_A_PROBLEM, refusalOf(FILE_WITH_A_PROBLEM)],
+    ["a file with an invalid row", FILE_WITH_AN_INVALID_ROW, refusalOf(FILE_WITH_AN_INVALID_ROW)],
+    ["a missing file", null, MISSING_FILE_REFUSAL],
+  ])(
+    "at 15 minutes 10 seconds, %s refuses its import with its own reasons",
+    async (_description, file, refusal) => {
+      const user = await createUser("sub-owner");
+      const { id, fileKey } = await createImport(user.id);
+      await setAge(id, LATE_MS);
+
+      expect(await processImport(fileKey, file)).toBe("Refused");
+
+      expect(await findImport(id)).toEqual({
+        state: "Refused",
+        rowCount: null,
+        fileProblems: null,
+        invalidRows: null,
+        ...refusal,
+      });
+      expect(await prisma.application.count()).toBe(0);
+    },
+  );
+
+  describe.each([
+    ["finished", VALID_FILE],
+    ["refused", FILE_WITH_AN_INVALID_ROW],
+  ])("a %s import that is 15 minutes 10 seconds old", (_state, firstFile) => {
+    test.each<[string, Uint8Array | null]>([
+      ["a valid file", VALID_FILE],
+      ["a refused file", FILE_WITH_A_PROBLEM],
+      ["no file", null],
+    ])("does not change when it is processed again with %s", async (_description, file) => {
+      const user = await createUser("sub-owner");
+      const { id, fileKey } = await createImport(user.id);
+      await processImport(fileKey, firstFile);
+      await setAge(id, LATE_MS);
+      const before = await everythingStored();
+
+      expect(await processImport(fileKey, file)).toBe("AlreadyProcessed");
+
+      expect(await everythingStored()).toEqual(before);
+    });
+  });
 });
 
 describe("a save that fails in the middle", () => {

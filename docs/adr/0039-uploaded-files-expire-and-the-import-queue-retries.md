@@ -1,6 +1,6 @@
 # ADR 0039: Uploaded files expire after 7 days, and the import queue delivers a message five times
 
-- Status: Accepted
+- Status: Accepted. Since 31 December 2026, a file that waits for more than 15 minutes is not saved: see the amendment at the end
 - Date: 23 December 2026
 
 ## Context
@@ -78,3 +78,10 @@ Option A for each point.
 - Until the worker exists, nothing reads the queue. S3's test message, `s3:TestEvent`, sent when the notification is set up, and the message of any file expire after 4 days.
 - The release workflow does not deploy `JobTrackerImports`. It is deployed from a computer with `npx cdk deploy JobTrackerImports`.
 - The README's removal steps empty the bucket before `cdk destroy`. The function that CDK adds to set up the bucket's notification leaves a log group, `/aws/lambda/JobTrackerImports-…`, after the removal.
+
+## Amendment, 31 December 2026: a file that waits for more than 15 minutes is not saved
+
+An import now has 15 minutes to finish, counted from its creation (ADR 0044). The values of the two queues do not change. The five deliveries take about 5 minutes, so a message that can never succeed still reaches the dead-letter queue before the deadline.
+
+- A message redriven from the dead-letter queue after the deadline no longer saves its file, even when the file is still in the bucket. The import is refused, and the person has to upload the file again.
+- With no worker running, the messages still wait in the queue for up to 4 days. The next worker then refuses the files of the imports whose deadline has passed, even the valid ones.

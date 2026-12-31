@@ -1,6 +1,6 @@
 # ADR 0042: An ECS service of its own runs the import worker, with the app's image
 
-- Status: Accepted. Since 29 December 2026, the release workflow checks the worker: see the amendment at the end
+- Status: Accepted. Since 29 December 2026, the release workflow checks the worker, and since 31 December 2026, a worker that was stopped refuses the files that waited for more than 15 minutes: see the amendments at the end
 - Date: 29 December 2026
 
 ## Context
@@ -156,3 +156,9 @@ The consequences above leave the check of the worker to a person until the relea
 A person still checks the worker after a release by hand that creates `JobTrackerService`, with the steps of the README, "Checking the worker". They include the upload of a file, because the health check does not see whether the worker can read S3.
 
 A release also stops at its start when `JobTrackerImports` is not deployed as in the code, so one that would not find the queue's address no longer reaches the app (ADR 0043).
+
+## Amendment, 31 December 2026: a stopped worker and the deadline of an import
+
+An import now has 15 minutes to finish (ADR 0044). While no worker runs, the messages about the uploaded files still wait in the queue. Once a worker runs again, it saves a valid file only if its import is less than 15 minutes old. It refuses the other valid ones with a reason that asks for the file again.
+
+A worker that hangs in the middle of a file, and is replaced, should stay within that time: in the measurement above, its container was marked unhealthy after three and a half minutes, and the next worker then gets the message again.

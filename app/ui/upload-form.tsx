@@ -3,6 +3,7 @@
 import { useId, useRef, useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
 import { beginUpload } from "@/app/lib/import-actions";
 import { checkUploadFile } from "@/app/lib/upload-limit";
+import { useReadImportsAgain } from "./import-readings";
 
 type Status = { tone: "error" | "done"; message: string } | null;
 
@@ -31,6 +32,7 @@ export default function UploadForm() {
     const [pending, startTransition] = useTransition();
     const inputRef = useRef<HTMLInputElement>(null);
     const fieldId = useId();
+    const readImportsAgain = useReadImportsAgain();
 
     function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -53,11 +55,13 @@ export default function UploadForm() {
                 return;
             }
 
+            readImportsAgain();
+
             const sent = await sendFile(started.url, started.fields, file);
 
             setStatus(
                 sent
-                    ? { tone: "done", message: `Received ${file.name}. The import is in progress.` }
+                    ? { tone: "done", message: `Received ${file.name}. The list below shows its import.` }
                     : { tone: "error", message: "The file could not be sent. Please try again." },
             );
         });
