@@ -1,7 +1,18 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildSync } from "esbuild";
 import { readCsvRows } from "./csv-rows";
+
+const ONE_MB = 1_048_576;
 
 function csv(text: string) {
   return new TextEncoder().encode(text);
+}
+
+function fileWithColumns(names: string[]) {
+  return csv(`${names.join(",")}\n${names.map(() => "x").join(",")}\n`);
 }
 
 function utf16(text: string) {
@@ -31,6 +42,12 @@ function application(
 const ALLOWED_COLUMNS =
   "The only columns are title, company, url, stage, applied_on and notes, written exactly like that.";
 
+const THIRTY_UNKNOWN_COLUMNS = `The header has columns named "Column 1", "Column 2", "Column 3", "Column 4", "Column 5", "Column 6", "Column 7", "Column 8", "Column 9", "Column 10", "Column 11", "Column 12", "Column 13", "Column 14", "Column 15", "Column 16", "Column 17", "Column 18", "Column 19", "Column 20" and 10 more. ${ALLOWED_COLUMNS}`;
+
+const NO_TITLE = 'The header has no "title" column, which every file needs.';
+
+const NO_COMPANY = 'The header has no "company" column, which every file needs.';
+
 const NO_ROWS =
   "The file has no rows. Write the column names in row 1, and one application in each row below it.";
 
@@ -51,6 +68,14 @@ const DATE_REASON =
 
 function rowsOf(count: number) {
   return Array.from({ length: count }, (_, index) => `Engineer ${index + 1},Google`);
+}
+
+function columnNames(count: number) {
+  return Array.from({ length: count }, (_, index) => `Column ${index + 1}`);
+}
+
+function quoted(names: string[]) {
+  return names.map((name) => `"${name}"`).join(", ");
 }
 
 describe("readCsvRows", () => {
@@ -149,10 +174,126 @@ describe("readCsvRows", () => {
       ).toEqual({
         ok: false,
         fileProblems: [
-          `The header has a column named "Title". ${ALLOWED_COLUMNS}`,
+          `The header has columns named "Title" and "salary". ${ALLOWED_COLUMNS}`,
+          NO_TITLE,
           'The header has more than one "company" column.',
+        ],
+      });
+    });
+
+    it.each([
+      [["salary", "location"], '"salary" and "location"'],
+      [["salary", "location", "source"], '"salary", "location" and "source"'],
+    ])("puts the unknown columns %p in one reason, in the order of the header", (unknown, names) => {
+      expect(readCsvRows(fileWithColumns(["title", "company", ...unknown]))).toEqual({
+        ok: false,
+        fileProblems: [`The header has columns named ${names}. ${ALLOWED_COLUMNS}`],
+      });
+    });
+
+    it.each([
+      [20, `The header has columns named ${quoted(columnNames(19))} and "Column 20". ${ALLOWED_COLUMNS}`],
+      [21, `The header has columns named ${quoted(columnNames(20))} and 1 more. ${ALLOWED_COLUMNS}`],
+      [30, THIRTY_UNKNOWN_COLUMNS],
+    ])("names the first 20 of %i unknown columns, and counts any others", (count, reason) => {
+      expect(readCsvRows(fileWithColumns(["title", "company", ...columnNames(count)]))).toEqual({
+        ok: false,
+        fileProblems: [reason],
+      });
+    });
+
+    it.each([
+      ["of two", ["salary", "location", "salary"], '"salary" and "location"'],
+      ["of 20", [...columnNames(20), "Column 1"], `${quoted(columnNames(19))} and "Column 20"`],
+    ])(
+      "names an unknown column that appears twice once, and counts it once, in a header %s",
+      (_, unknown, names) => {
+        expect(readCsvRows(fileWithColumns(["title", "company", ...unknown]))).toEqual({
+          ok: false,
+          fileProblems: [`The header has columns named ${names}. ${ALLOWED_COLUMNS}`],
+        });
+      },
+    );
+
+    it.each([
+      ["50 characters", "a".repeat(50)],
+      ["50 emoji", "😀".repeat(50)],
+    ])("quotes a column name of %s whole", (_, name) => {
+      expect(readCsvRows(fileWithColumns(["title", "company", name]))).toEqual({
+        ok: false,
+        fileProblems: [`The header has a column named "${name}". ${ALLOWED_COLUMNS}`],
+      });
+    });
+
+    it.each([
+      ["51 characters", "a".repeat(51), "a".repeat(50)],
+      ["51 emoji", "😀".repeat(51), "😀".repeat(50)],
+    ])('cuts a column name of %s after the 50th, and adds "…"', (_, name, start) => {
+      expect(readCsvRows(fileWithColumns(["title", "company", name]))).toEqual({
+        ok: false,
+        fileProblems: [`The header has a column named "${start}…". ${ALLOWED_COLUMNS}`],
+      });
+    });
+
+    it("gives the missing columns right after the unknown ones", () => {
+      expect(readCsvRows(fileWithColumns(columnNames(30)))).toEqual({
+        ok: false,
+        fileProblems: [THIRTY_UNKNOWN_COLUMNS, NO_TITLE, NO_COMPANY],
+      });
+    });
+
+    it("gives nine reasons, in order, for a file with every kind of problem in its header and no rows", () => {
+      const header = "salary,,url,url,stage,stage,applied_on,applied_on,notes,notes";
+
+      expect(readCsvRows(csv(`${header}\n`))).toEqual({
+        ok: false,
+        fileProblems: [
           `The header has a column named "salary". ${ALLOWED_COLUMNS}`,
-          'The header has no "title" column, which every file needs.',
+          NO_TITLE,
+          NO_COMPANY,
+          `The header has a column with no name. ${ALLOWED_COLUMNS}`,
+          'The header has more than one "url" column.',
+          'The header has more than one "stage" column.',
+          'The header has more than one "applied_on" column.',
+          'The header has more than one "notes" column.',
+          NO_ROWS,
+        ],
+      });
+    });
+
+    it("gives four reasons for a file of 1 MB made only of different column names", () => {
+      const names = Array.from({ length: 209_715 }, (_, index) => (36 ** 3 + index).toString(36));
+
+      expect(readCsvRows(csv(names.join(",")))).toEqual({
+        ok: false,
+        fileProblems: [
+          `The header has columns named ${quoted(names.slice(0, 20))} and 209,695 more. ${ALLOWED_COLUMNS}`,
+          NO_TITLE,
+          NO_COMPANY,
+          NO_ROWS,
+        ],
+      });
+    });
+
+    it("quotes only the first 50 characters of a column name of 1 MB", () => {
+      expect(readCsvRows(csv("a".repeat(ONE_MB)))).toEqual({
+        ok: false,
+        fileProblems: [
+          `The header has a column named "${"a".repeat(50)}…". ${ALLOWED_COLUMNS}`,
+          NO_TITLE,
+          NO_COMPANY,
+          NO_ROWS,
+        ],
+      });
+    });
+
+    it("refuses a file whose first line is empty, because the header is always row 1", () => {
+      expect(readCsvRows(csv("\ntitle,company\nSoftware Engineer,Google\n"))).toEqual({
+        ok: false,
+        fileProblems: [
+          NO_TITLE,
+          NO_COMPANY,
+          `The header has a column with no name. ${ALLOWED_COLUMNS}`,
         ],
       });
     });
@@ -338,6 +479,24 @@ describe("readCsvRows", () => {
         });
       },
     );
+
+    it("counts the empty lines above an unclosed double quote", () => {
+      const file = [
+        "title,company",
+        "",
+        "Software Engineer,Google",
+        "",
+        'Data Analyst,"Monzo',
+        "Tester,Wise",
+      ].join("\n");
+
+      expect(readCsvRows(csv(file))).toEqual({
+        ok: false,
+        fileProblems: [
+          "The quoted cell that begins on row 5 is never closed. Add the double quote that ends it.",
+        ],
+      });
+    });
 
     it("accepts 1,000 rows below the header", () => {
       const result = readCsvRows(csv(["title,company", ...rowsOf(1000)].join("\n")));
@@ -542,6 +701,57 @@ describe("readCsvRows", () => {
         ok: false,
         fileProblems: [`The header has a column named "salary". ${ALLOWED_COLUMNS}`],
       });
+    });
+  });
+
+  describe("the rows kept", () => {
+    let folder: string;
+    let program: string;
+
+    beforeAll(() => {
+      folder = mkdtempSync(join(tmpdir(), "csv-rows-"));
+      program = join(folder, "read-csv-rows.mjs");
+
+      buildSync({
+        stdin: {
+          contents: `
+            import { readFileSync } from "node:fs";
+            import { readCsvRows } from "./csv-rows";
+            process.stdout.write(JSON.stringify(readCsvRows(readFileSync(process.argv[2]))));
+          `,
+          loader: "ts",
+          resolveDir: __dirname,
+        },
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        outfile: program,
+      });
+    });
+
+    afterAll(() => {
+      rmSync(folder, { recursive: true });
+    });
+
+    it.each([
+      ["only line breaks", "", "\n", [NO_ROWS]],
+      ["the header, and then only line breaks", "title,company\n", "\n", [NO_ROWS]],
+      [
+        "524,285 rows",
+        "title\n",
+        "a\n",
+        [NO_COMPANY, "The file has 524,285 rows. A file can have at most 1,000."],
+      ],
+    ])("a process with 50 MB of memory reads a file of 1 MB with %s", (_, start, line, reasons) => {
+      const file = join(folder, "file.csv");
+      writeFileSync(file, start + line.repeat((ONE_MB - start.length) / line.length));
+
+      const output = execFileSync(process.execPath, ["--max-old-space-size=50", program, file], {
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+
+      expect(JSON.parse(output)).toEqual({ ok: false, fileProblems: reasons });
     });
   });
 });
